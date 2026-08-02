@@ -338,7 +338,7 @@ async function createPostOnPad(
 
 /**
  * Publish one photo+caption using the saved Famileo browser session.
- * Posts to every configured gazette (default: Mimose, Paul, Marie-emmanuelle).
+ * Posts to every configured gazette (default: Dupont,Durand,Martin).
  */
 export async function publishToFamileo(config, { localPath, caption, takenAt = null }) {
   if (!caption?.trim()) {
