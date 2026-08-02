@@ -1,0 +1,64 @@
+# Dependencies
+node_modules/
+
+# Environment and secrets
+.env
+.env.*
+!.env.example
+.env.local
+.env.*.local
+
+# Google Cloud / OAuth / service-account keys (never commit)
+credentials.json
+credentials*.json
+*-credentials.json
+service-account*.json
+gen-lang-client-*.json
+client_secret*.json
+*_secret*.json
+google-*.json
+!package.json
+!package-lock.json
+
+# Private key material
+*.pem
+*.p12
+*.key
+!src/**
+
+# Runtime data (photos, DB, browser session, failure screenshots)
+data/
+auth/
+secrets/
+artifacts/
+*.db
+*.db-shm
+*.db-wal
+*.db-journal
+
+# Logs and caches
+logs/
+*.log
+npm-debug.log*
+.npm/
+.cache/
+.tmp/
+temp/
+tmp/
+
+# Playwright / browsers (install locally with npx playwright install)
+playwright-report/
+test-results/
+blob-report/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# Optional local notes
+*.local.md

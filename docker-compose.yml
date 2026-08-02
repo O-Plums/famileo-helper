@@ -1,0 +1,46 @@
+# Famileo Gazette Automation — Docker Compose / Portainer stack
+#
+# Before first start:
+# 1. Copy .env.example → .env and fill values
+# 2. Place Google service-account JSON as ./credentials.json
+# 3. Run Famileo login on a machine with a browser, then put
+#    auth/famileo-state.json next to this compose file (or in the auth volume)
+#
+# Portainer: Stacks → Add stack → upload/paste this file → set env + bind mounts.
+
+services:
+  famileo-auto:
+    build: .
+    image: famileo-auto:latest
+    container_name: famileo-auto
+    restart: unless-stopped
+    ports:
+      - "${PORT:-3210}:3210"
+    env_file:
+      - .env
+    environment:
+      HOST: "0.0.0.0"
+      PORT: "3210"
+      DATA_DIR: /data
+      GOOGLE_SERVICE_ACCOUNT_FILE: /secrets/credentials.json
+      FAMILEO_AUTH_STATE_FILE: /auth/famileo-state.json
+      FAMILEO_HEADLESS: "true"
+    volumes:
+      - famileo_data:/data
+      - ./auth:/auth
+      - ./credentials.json:/secrets/credentials.json:ro
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3210/').then(r=>process.exit(r.ok||r.status===401?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+volumes:
+  famileo_data:
