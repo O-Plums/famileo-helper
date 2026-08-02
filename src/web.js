@@ -1,14 +1,28 @@
 import crypto from "node:crypto";
+import fs from "node:fs";
 import path from "node:path";
 import express from "express";
+import { localeFor, normalizeLang, statusLabels, t } from "./i18n.js";
 
-const STATUS_LABELS = {
-  pending: "À légender",
-  failed: "À revoir",
-  publishing: "Envoi…",
-  published: "Publié",
-  skipped: "Ignoré",
-};
+const DEV_RELOAD_SCRIPT = `(() => {
+  let reloading = false;
+  const reload = () => {
+    if (reloading) return;
+    reloading = true;
+    location.reload();
+  };
+  const connect = () => {
+    const events = new EventSource("/__dev/events");
+    events.onmessage = (event) => {
+      if (event.data === "reload") reload();
+    };
+    events.onerror = () => {
+      events.close();
+      setTimeout(reload, 400);
+    };
+  };
+  connect();
+})();`;
 
 function escapeHtml(value = "") {
   return String(value)
@@ -28,7 +42,44 @@ function secureEqual(actual, expected) {
   );
 }
 
-function basicAuth(username, password) {
+function parseCookies(header = "") {
+  const out = {};
+  for (const part of header.split(";")) {
+    const trimmed = part.trim();
+    if (!trimmed) {
+      continue;
+    }
+    const eq = trimmed.indexOf("=");
+    if (eq === -1) {
+      continue;
+    }
+    const key = trimmed.slice(0, eq).trim();
+    const value = trimmed.slice(eq + 1).trim();
+    try {
+      out[key] = decodeURIComponent(value);
+    } catch {
+      out[key] = value;
+    }
+  }
+  return out;
+}
+
+function resolveLang(request, defaultLang = "fr") {
+  const queryLang = normalizeLang(request.query?.lang, "");
+  if (queryLang) {
+    return queryLang;
+  }
+  const cookieLang = normalizeLang(
+    parseCookies(request.get("cookie")).ui_lang,
+    "",
+  );
+  if (cookieLang) {
+    return cookieLang;
+  }
+  return normalizeLang(defaultLang, "fr");
+}
+
+function basicAuth(username, password, defaultLang) {
   return (request, response, next) => {
     const [scheme, encoded = ""] = (request.get("authorization") ?? "").split(" ");
     let suppliedUsername = "";
@@ -45,8 +96,12 @@ function basicAuth(username, password) {
     ) {
       return next();
     }
-    response.set("WWW-Authenticate", 'Basic realm="Bureau famille", charset="UTF-8"');
-    return response.status(401).send("Authentification requise.");
+    const lang = resolveLang(request, defaultLang);
+    response.set(
+      "WWW-Authenticate",
+      `Basic realm="${t(lang, "authRealm")}", charset="UTF-8"`,
+    );
+    return response.status(401).send(t(lang, "authRequired"));
   };
 }
 
@@ -64,36 +119,40 @@ function hostsMatch(candidate, hostHeader) {
   }
 }
 
-function sameOriginForWrites(request, response, next) {
-  if (request.method === "GET" || request.method === "HEAD") {
-    return next();
-  }
-
-  const host = request.get("host");
-  const origin = request.get("origin");
-  const referer = request.get("referer");
-
-  if (!origin) {
-    if (!referer || hostsMatch(referer, host)) {
+function sameOriginForWrites(defaultLang) {
+  return (request, response, next) => {
+    if (request.method === "GET" || request.method === "HEAD") {
       return next();
     }
-    return response.status(403).send("Envoi cross-origin refusé.");
-  }
 
-  if (hostsMatch(origin, host)) {
-    return next();
-  }
+    const host = request.get("host");
+    const origin = request.get("origin");
+    const referer = request.get("referer");
+    const lang = resolveLang(request, defaultLang);
+    const denied = t(lang, "crossOriginDenied");
 
-  if (origin === "null") {
-    if (!referer || hostsMatch(referer, host)) {
+    if (!origin) {
+      if (!referer || hostsMatch(referer, host)) {
+        return next();
+      }
+      return response.status(403).send(denied);
+    }
+
+    if (hostsMatch(origin, host)) {
       return next();
     }
-  }
 
-  return response.status(403).send("Envoi cross-origin refusé.");
+    if (origin === "null") {
+      if (!referer || hostsMatch(referer, host)) {
+        return next();
+      }
+    }
+
+    return response.status(403).send(denied);
+  };
 }
 
-function formatDateFr(value) {
+function formatDate(value, lang) {
   if (!value) {
     return null;
   }
@@ -101,14 +160,14 @@ function formatDateFr(value) {
   if (Number.isNaN(date.getTime())) {
     return null;
   }
-  return new Intl.DateTimeFormat("fr-FR", {
+  return new Intl.DateTimeFormat(localeFor(lang), {
     day: "numeric",
     month: "long",
     year: "numeric",
   }).format(date);
 }
 
-function formatDateTimeFr(value) {
+function formatDateTime(value, lang) {
   if (!value) {
     return null;
   }
@@ -116,7 +175,7 @@ function formatDateTimeFr(value) {
   if (Number.isNaN(date.getTime())) {
     return null;
   }
-  return new Intl.DateTimeFormat("fr-FR", {
+  return new Intl.DateTimeFormat(localeFor(lang), {
     day: "numeric",
     month: "long",
     year: "numeric",
@@ -138,39 +197,59 @@ function daysUntil(value) {
   return Math.ceil(diff / (1000 * 60 * 60 * 24));
 }
 
-function gazettePanel(status) {
+function shortPadNames(gazettes = []) {
+  return gazettes.map((gazette) => gazette.padName.split(/\s+/)[0]).filter(Boolean);
+}
+
+function langSwitcher(lang, selectedStatus) {
+  const statusQuery = selectedStatus
+    ? `status=${encodeURIComponent(selectedStatus)}&`
+    : "";
+  return `
+    <nav class="lang-switch" aria-label="${escapeHtml(t(lang, "langSwitchAria"))}">
+      <a class="lang-switch__btn ${lang === "fr" ? "lang-switch__btn--active" : ""}"
+        href="/?${statusQuery}lang=fr" hreflang="fr" title="${escapeHtml(t(lang, "langFr"))}"
+        aria-label="${escapeHtml(t(lang, "langFr"))}" ${lang === "fr" ? 'aria-current="true"' : ""}><span aria-hidden="true">🇫🇷</span></a>
+      <a class="lang-switch__btn ${lang === "en" ? "lang-switch__btn--active" : ""}"
+        href="/?${statusQuery}lang=en" hreflang="en" title="${escapeHtml(t(lang, "langEn"))}"
+        aria-label="${escapeHtml(t(lang, "langEn"))}" ${lang === "en" ? 'aria-current="true"' : ""}><span aria-hidden="true">🇬🇧</span></a>
+    </nav>`;
+}
+
+function gazettePanel(status, lang) {
   if (!status) {
     return `
-      <section class="gazette" aria-label="État Famileo">
-        <p class="gazette__eyebrow">Gazettes Famileo</p>
-        <p class="gazette__hint">État Famileo indisponible pour le moment.</p>
+      <section class="gazette" aria-label="${escapeHtml(t(lang, "gazetteAria"))}">
+        <p class="gazette__hint">${escapeHtml(t(lang, "gazetteUnavailable"))}</p>
       </section>`;
   }
 
   if (!status.ok) {
     return `
-      <section class="gazette gazette--warn" aria-label="État Famileo">
-        <p class="gazette__eyebrow">Gazettes Famileo</p>
-        <h2>Session à renouveler</h2>
-        <p class="gazette__hint">${escapeHtml(status.error || "Connexion Famileo impossible.")}</p>
-        <p class="gazette__hint">Sur la machine : <code>npm run famileo:login</code></p>
+      <section class="gazette gazette--warn" aria-label="${escapeHtml(t(lang, "gazetteAria"))}">
+        <h2>${escapeHtml(t(lang, "sessionRenew"))}</h2>
+        <p class="gazette__hint">${escapeHtml(status.error || t(lang, "sessionImpossible"))}</p>
+        <p class="gazette__hint">${t(lang, "sessionLoginHint")}</p>
       </section>`;
   }
 
   const gazettes = status.gazettes ?? [];
+  const shorts = shortPadNames(gazettes);
   const tone = status.exceeded
     ? "full"
     : status.remaining <= 3
       ? "tight"
       : "ok";
-  const nextLabel = formatDateFr(status.nextGazetteAt);
+  const nextLabel = formatDate(status.nextGazetteAt, lang);
   const days = daysUntil(status.nextGazetteAt);
   const countdown =
     days == null
       ? ""
       : days <= 0
-        ? "Envoi imminent"
-        : `${days} jour${days > 1 ? "s" : ""} avant envoi`;
+        ? t(lang, "sendImminent")
+        : days === 1
+          ? t(lang, "daysUntilOne")
+          : t(lang, "daysUntilMany", { n: days });
 
   const rows = gazettes
     .map((gazette) => {
@@ -183,80 +262,91 @@ function gazettePanel(status) {
         : gazette.remaining <= 3
           ? "tight"
           : "ok";
+      const seats =
+        gazette.remaining === 1
+          ? t(lang, "seatsOne")
+          : t(lang, "seatsMany", { n: gazette.remaining });
       return `
         <article class="gazette-row gazette-row--${rowTone}">
           <div class="gazette-row__head">
             <h3>${escapeHtml(gazette.padName)}</h3>
-            <p>${gazette.remaining} place${gazette.remaining === 1 ? "" : "s"}</p>
+            <p>${escapeHtml(seats)}</p>
           </div>
-          <div class="meter" role="img" aria-label="${gazette.used} sur ${gazette.limit} photos">
+          <div class="meter" role="img" aria-label="${escapeHtml(
+            t(lang, "meterAria", { used: gazette.used, limit: gazette.limit }),
+          )}">
             <div class="meter__track">
               <div class="meter__fill" style="width:${percent}%"></div>
             </div>
             <div class="meter__labels">
-              <span>${gazette.used} / ${gazette.limit}</span>
-              <span>${gazette.exceeded ? "Plein" : `${percent}%`}</span>
+              <span>${gazette.used}/${gazette.limit}</span>
+              <span>${gazette.exceeded ? escapeHtml(t(lang, "meterFull")) : `${percent}%`}</span>
             </div>
           </div>
         </article>`;
     })
     .join("");
 
+  const publishable = status.publishableCount ?? 0;
+  const readyLabel =
+    publishable === 1 ? t(lang, "gazettesReadyOne") : t(lang, "gazettesReadyMany");
+
   return `
-    <section class="gazette gazette--${tone}" aria-label="Quota des gazettes Famileo">
+    <section class="gazette gazette--${tone}" aria-label="${escapeHtml(t(lang, "gazetteQuotaAria"))}">
       <div class="gazette__top">
-        <div>
-          <p class="gazette__eyebrow">Publication sur ${gazettes.length} gazette${gazettes.length > 1 ? "s" : ""}</p>
-          <h2>Mimose · Paul · Marie-emmanuelle</h2>
-        </div>
+        <p class="gazette__names">${escapeHtml(shorts.join(" · ") || t(lang, "gazetteEyebrow"))}</p>
         <p class="gazette__slots" aria-live="polite">
-          <strong>${status.publishableCount ?? 0}</strong>
-          <span>gazette${(status.publishableCount ?? 0) === 1 ? "" : "s"} prête${(status.publishableCount ?? 0) === 1 ? "" : "s"}</span>
+          <strong>${publishable}</strong>
+          <span>${escapeHtml(readyLabel)}</span>
         </p>
+        ${
+          nextLabel
+            ? `<p class="gazette__next"><span>${escapeHtml(t(lang, "nextSend"))}</span> ${escapeHtml(nextLabel)}${countdown ? ` · ${escapeHtml(countdown)}` : ""}</p>`
+            : ""
+        }
       </div>
 
       <div class="gazette-grid">
         ${rows}
       </div>
 
-      <div class="gazette__meta">
-        ${
-          nextLabel
-            ? `<p><span>Prochain envoi</span><strong>${escapeHtml(nextLabel)}</strong>${countdown ? `<em>${escapeHtml(countdown)}</em>` : ""}</p>`
-            : ""
-        }
-        <p><span>Cibles</span><strong>${gazettes.length} gazettes</strong></p>
-        <p><span>Session</span><strong>Connectée</strong></p>
-      </div>
-
       ${
         status.exceeded
-          ? `<p class="gazette__alert" role="alert">Les 3 gazettes sont pleines. Famileo refuse les nouvelles photos jusqu’à suppression ou prochain cycle.</p>`
+          ? `<p class="gazette__alert" role="alert">${escapeHtml(t(lang, "allFull"))}</p>`
           : status.fullCount > 0
-            ? `<p class="gazette__alert gazette__alert--soft">Publication partielle possible : ${status.fullCount} gazette${status.fullCount > 1 ? "s" : ""} déjà pleine${status.fullCount > 1 ? "s" : ""}. Les autres recevront le post.</p>`
-            : `<p class="gazette__hint">Chaque publication est envoyée aux 3 gazettes : Mimose Obach, Paul Floren et Marie-emmanuelle Miraglio.</p>`
+            ? `<p class="gazette__alert gazette__alert--soft">${escapeHtml(
+                t(lang, "partialFull", { n: status.fullCount }),
+              )}</p>`
+            : ""
       }
       ${
         status.missingPadNames?.length
-          ? `<p class="gazette__alert" role="alert">Gazettes introuvables : ${escapeHtml(status.missingPadNames.join(", "))}</p>`
+          ? `<p class="gazette__alert" role="alert">${escapeHtml(
+              t(lang, "missingPads", { names: status.missingPadNames.join(", ") }),
+            )}</p>`
           : ""
       }
       ${
         status.refreshError
-          ? `<p class="gazette__hint">Dernière MAJ partielle : ${escapeHtml(status.refreshError)}</p>`
+          ? `<p class="gazette__hint">${escapeHtml(
+              t(lang, "refreshPartial", { error: status.refreshError }),
+            )}</p>`
           : ""
       }
     </section>`;
 }
 
-function photoMarkup(photo, { canPublish }) {
+function photoMarkup(photo, { canPublish, lang }) {
+  const labels = statusLabels(lang);
   const editable = photo.status === "pending" || photo.status === "failed";
-  const status = STATUS_LABELS[photo.status] ?? photo.status;
+  const status = labels[photo.status] ?? photo.status;
   const disabled = editable && !canPublish;
   return `
     <article class="story story--${escapeHtml(photo.status)}">
       <figure class="story__photo">
-        <img src="/photos/${photo.id}/image" alt="Photo ${escapeHtml(photo.drive_name)}" loading="lazy">
+        <img src="/photos/${photo.id}/image" alt="${escapeHtml(
+          t(lang, "photoAlt", { name: photo.drive_name }),
+        )}" loading="lazy" decoding="async">
         <figcaption class="status">${escapeHtml(status)}</figcaption>
       </figure>
       <div class="story__body">
@@ -264,7 +354,7 @@ function photoMarkup(photo, { canPublish }) {
         ${
           photo.taken_at || photo.location_label
             ? `<p class="photo-meta">
-                ${photo.taken_at ? `<span>${escapeHtml(formatDateTimeFr(photo.taken_at))}</span>` : ""}
+                ${photo.taken_at ? `<span>${escapeHtml(formatDateTime(photo.taken_at, lang))}</span>` : ""}
                 ${photo.location_label ? `<span>${escapeHtml(photo.location_label)}</span>` : ""}
               </p>`
             : ""
@@ -272,34 +362,95 @@ function photoMarkup(photo, { canPublish }) {
         ${
           editable
             ? `<form action="/photos/${photo.id}/publish" method="post" class="story-form" data-caption-form>
-                <label for="caption-${photo.id}">Raconte ce moment</label>
+                <label class="visually-hidden" for="caption-${photo.id}">${escapeHtml(t(lang, "captionLabel"))}</label>
                 <textarea id="caption-${photo.id}" name="caption" maxlength="1000"
-                  placeholder="Quelques mots chaleureux pour la gazette…" required
+                  placeholder="${escapeHtml(t(lang, "captionPlaceholder"))}" required
                   data-caption-input>${escapeHtml(photo.caption)}</textarea>
                 <div class="form-meta">
                   <span data-caption-count>0 / 1000</span>
-                  ${disabled ? `<span class="form-meta__warn">Publication bloquée : les 3 gazettes sont pleines</span>` : `<span class="form-meta__ok">Envoi vers Mimose, Paul et Marie-emmanuelle</span>`}
+                  ${
+                    disabled
+                      ? `<span class="form-meta__warn">${escapeHtml(t(lang, "publishBlocked"))}</span>`
+                      : ""
+                  }
                 </div>
                 ${photo.last_error ? `<p class="error" role="alert">${escapeHtml(photo.last_error)}</p>` : ""}
                 <div class="actions">
                   <button class="button button--primary" type="submit" ${disabled ? "disabled" : ""}>
-                    Publier sur Famileo
+                    ${escapeHtml(t(lang, "publishButton"))}
                   </button>
                   <button class="button button--quiet" type="submit"
-                    formaction="/photos/${photo.id}/skip" formnovalidate>Ignorer</button>
+                    formaction="/photos/${photo.id}/skip" formnovalidate>${escapeHtml(t(lang, "skipButton"))}</button>
                 </div>
               </form>`
-            : `<p class="caption">${escapeHtml(photo.caption || "Sans légende")}</p>
+            : `<p class="caption">${escapeHtml(photo.caption || t(lang, "noCaption"))}</p>
                ${photo.last_error ? `<p class="error" role="alert">${escapeHtml(photo.last_error)}</p>` : ""}
-               ${photo.published_at ? `<p class="meta-line">Publié le ${escapeHtml(formatDateFr(photo.published_at) || photo.published_at)}</p>` : ""}`
+               ${
+                 photo.published_at
+                   ? `<p class="meta-line">${escapeHtml(
+                       t(lang, "publishedOn", {
+                         date: formatDate(photo.published_at, lang) || photo.published_at,
+                       }),
+                     )}</p>`
+                   : ""
+               }`
         }
       </div>
     </article>`;
 }
 
-function renderPage(photos, selectedStatus, message, gazetteStatus) {
+function attachLiveReload(app, publicDirectory) {
+  const clients = new Set();
+  let reloadTimer = null;
+
+  const broadcastReload = () => {
+    clearTimeout(reloadTimer);
+    reloadTimer = setTimeout(() => {
+      for (const client of clients) {
+        try {
+          client.write("data: reload\n\n");
+        } catch {
+          clients.delete(client);
+        }
+      }
+    }, 80);
+  };
+
+  app.get("/__dev/reload.js", (_request, response) => {
+    response.type("js").send(DEV_RELOAD_SCRIPT);
+  });
+
+  app.get("/__dev/events", (request, response) => {
+    response.set({
+      "Content-Type": "text/event-stream",
+      "Cache-Control": "no-store",
+      Connection: "keep-alive",
+    });
+    response.flushHeaders?.();
+    response.write(": connected\n\n");
+    clients.add(response);
+    request.on("close", () => {
+      clients.delete(response);
+    });
+  });
+
+  try {
+    const watcher = fs.watch(publicDirectory, { recursive: true }, broadcastReload);
+    watcher.unref?.();
+  } catch {
+    try {
+      const watcher = fs.watch(publicDirectory, broadcastReload);
+      watcher.unref?.();
+    } catch {
+      // Live reload stays optional if the OS can't watch the folder.
+    }
+  }
+}
+
+function renderPage(photos, selectedStatus, message, gazetteStatus, lang, liveReload = false) {
+  const labels = statusLabels(lang);
   const counts = Object.fromEntries(
-    Object.keys(STATUS_LABELS).map((status) => [
+    Object.keys(labels).map((status) => [
       status,
       photos.filter((photo) => photo.status === status).length,
     ]),
@@ -311,71 +462,83 @@ function renderPage(photos, selectedStatus, message, gazetteStatus) {
     gazetteStatus?.ok && (gazetteStatus.publishableCount ?? 0) > 0,
   );
   const pendingCount = counts.pending;
-  const tabs = Object.entries(STATUS_LABELS)
+  const tabs = Object.entries(labels)
     .map(
       ([status, label]) =>
         `<a class="tab ${selectedStatus === status ? "tab--active" : ""}"
-          href="/?status=${status}">${escapeHtml(label)} <span>${counts[status]}</span></a>`,
+          href="/?status=${encodeURIComponent(status)}&lang=${encodeURIComponent(lang)}">${escapeHtml(label)} <span>${counts[status]}</span></a>`,
     )
     .join("");
 
   const noticeTone =
-    message && /quota|refus|échou|fail|error|impossible/i.test(message)
+    message && /quota|refus|échou|fail|error|impossible|could not|blocked/i.test(message)
       ? "notice--error"
       : "notice--ok";
 
+  const queueLabel =
+    pendingCount > 1
+      ? t(lang, "pendingMany", { n: pendingCount })
+      : pendingCount === 1
+        ? t(lang, "pendingOne")
+        : t(lang, "pendingNone");
+
+  const updatedAt = gazetteStatus?.fetchedAt
+    ? new Date(gazetteStatus.fetchedAt).toLocaleTimeString(localeFor(lang))
+    : null;
+
   return `<!doctype html>
-  <html lang="fr">
+  <html lang="${escapeHtml(lang)}">
     <head>
       <meta charset="utf-8">
       <meta name="viewport" content="width=device-width, initial-scale=1">
       <meta name="color-scheme" content="light">
-      <title>Bureau famille · Famileo</title>
+      <title>${escapeHtml(t(lang, "title"))}</title>
       <link rel="stylesheet" href="/app.css">
       <script src="/app.js" defer></script>
+      ${liveReload ? '<script src="/__dev/reload.js" defer></script>' : ""}
     </head>
     <body>
+      ${langSwitcher(lang, selectedStatus)}
       <div class="page">
         <header class="topbar">
-          <div>
-            <p class="eyebrow">Bureau famille</p>
-            <h1>Légender, puis imprimer.</h1>
-          </div>
-          <p class="lede">
-            ${
-              pendingCount > 0
-                ? `<strong>${pendingCount}</strong> photo${pendingCount > 1 ? "s" : ""} à légender.`
-                : "Rien en attente — le dossier Drive sera revérifié automatiquement."
-            }
-          </p>
+          <h1>${escapeHtml(t(lang, "brandTitle"))}</h1>
+          <p class="queue-count" aria-live="polite">${escapeHtml(queueLabel)}</p>
         </header>
 
-        ${gazettePanel(gazetteStatus)}
+        ${gazettePanel(gazetteStatus, lang)}
 
         <main>
           ${message ? `<p class="notice ${noticeTone}" role="status">${escapeHtml(message)}</p>` : ""}
-          <nav class="tabs" aria-label="Statut des photos">${tabs}</nav>
+          <nav class="tabs" aria-label="${escapeHtml(t(lang, "tabsAria"))}">${tabs}</nav>
           <section class="stories" aria-live="polite">
             ${
               visible.length
-                ? visible.map((photo) => photoMarkup(photo, { canPublish })).join("")
+                ? visible
+                    .map((photo) => photoMarkup(photo, { canPublish, lang }))
+                    .join("")
                 : `<div class="empty">
-                    <p class="empty__mark">File vide</p>
-                    <h2>${selectedStatus === "pending" ? "Aucune photo à légender." : "Rien dans cette liste."}</h2>
-                    <p>Ajoute une image dans le dossier Google Drive partagé : elle apparaîtra ici après le prochain passage.</p>
+                    <h2>${escapeHtml(
+                      selectedStatus === "pending"
+                        ? t(lang, "emptyPending")
+                        : t(lang, "emptyOther"),
+                    )}</h2>
+                    <p>${escapeHtml(t(lang, "emptyHint"))}</p>
                   </div>`
             }
           </section>
         </main>
 
-        <footer>
-          Espace privé · ${photos.length} photo${photos.length === 1 ? "" : "s"} suivie${photos.length === 1 ? "" : "s"}
-          ${gazetteStatus?.fetchedAt ? ` · Maj Famileo ${escapeHtml(new Date(gazetteStatus.fetchedAt).toLocaleTimeString("fr-FR"))}` : ""}
-        </footer>
+        ${
+          updatedAt
+            ? `<footer>${escapeHtml(t(lang, "footerUpdated", { time: updatedAt }))}</footer>`
+            : ""
+        }
       </div>
     </body>
   </html>`;
 }
+
+const STATUS_KEYS = ["pending", "failed", "publishing", "published", "skipped"];
 
 export function createWebApp({
   store,
@@ -384,7 +547,10 @@ export function createWebApp({
   password,
   getGazetteStatus = async () => null,
   publicDirectory = path.resolve(process.cwd(), "public"),
+  defaultLang = "fr",
+  liveReload = false,
 }) {
+  const resolvedDefault = normalizeLang(defaultLang, "fr");
   const app = express();
   app.disable("x-powered-by");
   app.use((request, response, next) => {
@@ -398,22 +564,34 @@ export function createWebApp({
     });
     next();
   });
-  app.use(basicAuth(username, password));
-  app.use(sameOriginForWrites);
+  app.use(basicAuth(username, password, resolvedDefault));
+  app.use(sameOriginForWrites(resolvedDefault));
   app.use(express.urlencoded({ extended: false, limit: "16kb" }));
+  if (liveReload) {
+    attachLiveReload(app, publicDirectory);
+  }
   app.use(express.static(publicDirectory, { etag: false, maxAge: 0 }));
 
   app.get("/", async (request, response) => {
-    const selectedStatus = STATUS_LABELS[request.query.status]
+    const statusKey = STATUS_KEYS.includes(request.query.status)
       ? request.query.status
       : "pending";
+    const lang = resolveLang(request, resolvedDefault);
+    if (request.query.lang === "fr" || request.query.lang === "en") {
+      response.setHeader(
+        "Set-Cookie",
+        `ui_lang=${lang}; Path=/; Max-Age=31536000; SameSite=Lax`,
+      );
+    }
     const gazetteStatus = await getGazetteStatus();
     response.send(
       renderPage(
         store.listPhotos(),
-        selectedStatus,
+        statusKey,
         request.query.message,
         gazetteStatus,
+        lang,
+        liveReload,
       ),
     );
   });
@@ -429,25 +607,23 @@ export function createWebApp({
   app.get("/photos/:id/image", (request, response) => {
     const photo = store.getPhoto(Number(request.params.id));
     if (!photo) {
-      return response.status(404).send("Photo introuvable.");
+      const lang = resolveLang(request, resolvedDefault);
+      return response.status(404).send(t(lang, "photoNotFound"));
     }
     return response.type(photo.mime_type).sendFile(path.resolve(photo.local_path));
   });
 
   app.post("/photos/:id/publish", async (request, response) => {
     const id = Number(request.params.id);
+    const lang = resolveLang(request, resolvedDefault);
     try {
       const gazetteStatus = await getGazetteStatus();
       if (gazetteStatus?.ok && (gazetteStatus.publishableCount ?? 0) === 0) {
-        throw new Error(
-          "Quota Famileo atteint sur les 3 gazettes. Supprime des photos sur Famileo ou attends le prochain envoi.",
-        );
+        throw new Error(t(lang, "quotaBlocked"));
       }
       const result = await publishPhoto(id, request.body.caption ?? "");
       await getGazetteStatus({ force: true });
-      const message = result?.warning
-        ? result.warning
-        : "Publié sur les 3 gazettes Famileo.";
+      const message = result?.warning ? result.warning : t(lang, "publishedOk");
       return response.redirect(
         "/?status=pending&message=" + encodeURIComponent(message),
       );
@@ -459,11 +635,15 @@ export function createWebApp({
   });
 
   app.post("/photos/:id/skip", (request, response) => {
+    const lang = resolveLang(request, resolvedDefault);
     const changed = store.skip(Number(request.params.id));
-    const message = changed ? "Photo ignorée." : "Impossible d’ignorer cette photo.";
+    const message = changed ? t(lang, "skippedOk") : t(lang, "skipFailed");
     response.redirect(`/?status=pending&message=${encodeURIComponent(message)}`);
   });
 
-  app.use((_request, response) => response.status(404).send("Introuvable."));
+  app.use((request, response) => {
+    const lang = resolveLang(request, resolvedDefault);
+    response.status(404).send(t(lang, "notFound"));
+  });
   return app;
 }

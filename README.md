@@ -11,9 +11,9 @@ HEIC (iPhone) → JPEG, EXIF date/time kept when present, live gazette quotas. G
 ## Features
 
 - Shared Drive inbox (JPG, PNG, WEBP, GIF, HEIC/HEIF)
-- Password-protected caption UI
+- Password-protected caption UI (🇫🇷 / 🇬🇧)
 - Multi-gazette publish + quota meters
-- Docker / Portainer ready
+- Docker / Portainer ready (`UI_LANG=fr|en`)
 
 ## Setup secrets
 
@@ -30,6 +30,7 @@ cp .env.example .env
 | `DASHBOARD_PASSWORD` | Strong password for the review UI |
 | `DRIVE_FOLDER_ID` | ID from the Drive URL: `…/folders/<ID>` |
 | `FAMILEO_PAD_NAMES` | Exact gazette names, comma-separated |
+| `UI_LANG` | Default UI language: `fr` or `en` (flags in the UI still switch) |
 
 ### 2. Google service account
 

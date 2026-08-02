@@ -101,12 +101,18 @@ async function main() {
     }
   }
 
+  const liveReload = process.execArgv.some(
+    (arg) => arg === "--watch" || arg.startsWith("--watch-path"),
+  );
+
   const app = createWebApp({
     store,
     publishPhoto: publisher.publishPhoto,
     username: config.dashboardUsername,
     password: config.dashboardPassword,
     getGazetteStatus,
+    defaultLang: config.uiLang,
+    liveReload,
   });
 
   const server = app.listen(config.port, config.host, () => {

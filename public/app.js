@@ -10,6 +10,12 @@ function bindCaptionCounters(root = document) {
     };
     input.addEventListener("input", update);
     update();
+
+    form.addEventListener("submit", () => {
+      for (const button of form.querySelectorAll("button[type='submit']")) {
+        button.disabled = true;
+      }
+    });
   }
 }
 

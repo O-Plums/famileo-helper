@@ -25,6 +25,8 @@ services:
       GOOGLE_SERVICE_ACCOUNT_FILE: /secrets/credentials.json
       FAMILEO_AUTH_STATE_FILE: /auth/famileo-state.json
       FAMILEO_HEADLESS: "true"
+      # Default UI language: fr | en (override in .env or Portainer)
+      UI_LANG: "${UI_LANG:-fr}"
     volumes:
       - famileo_data:/data
       - ./auth:/auth

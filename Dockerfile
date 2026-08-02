@@ -17,7 +17,8 @@ ENV NODE_ENV=production \
     DATA_DIR=/data \
     FAMILEO_AUTH_STATE_FILE=/auth/famileo-state.json \
     GOOGLE_SERVICE_ACCOUNT_FILE=/secrets/credentials.json \
-    FAMILEO_HEADLESS=true
+    FAMILEO_HEADLESS=true \
+    UI_LANG=fr
 
 EXPOSE 3210
 

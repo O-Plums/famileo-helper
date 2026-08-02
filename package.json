@@ -9,12 +9,12 @@
   },
   "scripts": {
     "start": "node src/index.js",
-    "dev": "node --watch src/index.js",
+    "dev": "node --watch --watch-path=src src/index.js",
     "famileo:login": "node scripts/famileo-login.js",
     "test": "node --test",
     "famileo:verify": "node scripts/famileo-verify.js",
     "famileo:e2e": "node scripts/famileo-e2e-publish.js",
-    "check": "node --check src/config.js src/drive.js src/famileo.js src/images.js src/index.js src/publisher.js src/store.js src/web.js scripts/famileo-login.js scripts/famileo-verify.js scripts/famileo-e2e-publish.js",
+    "check": "node --check src/config.js src/drive.js src/famileo.js src/i18n.js src/images.js src/index.js src/publisher.js src/store.js src/web.js scripts/famileo-login.js scripts/famileo-verify.js scripts/famileo-e2e-publish.js",
     "docker:up": "docker compose up -d --build",
     "docker:down": "docker compose down",
     "docker:logs": "docker compose logs -f famileo-auto"

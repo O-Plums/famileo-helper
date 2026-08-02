@@ -1,6 +1,7 @@
 import path from "node:path";
 import process from "node:process";
 import { config as loadDotenv } from "dotenv";
+import { normalizeLang } from "./i18n.js";
 
 loadDotenv();
 
@@ -59,6 +60,7 @@ export function getConfig({ validateSecrets = true } = {}) {
       .split(",")
       .map((name) => name.trim())
       .filter(Boolean),
+    uiLang: normalizeLang(process.env.UI_LANG ?? process.env.DEFAULT_UI_LANG, "fr"),
   };
 
   if (validateSecrets) {

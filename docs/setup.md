@@ -37,6 +37,7 @@ Edit `.env`:
 | `DASHBOARD_PASSWORD` | Strong password for the review UI |
 | `DRIVE_FOLDER_ID` | Shared Drive folder ID |
 | `FAMILEO_PAD_NAMES` | Comma-separated Famileo gazette names |
+| `UI_LANG` | Default dashboard language (`fr` or `en`). Users can still switch with the flag buttons. |
 
 Paths inside the container are set by Compose (`/data`, `/auth`, `/secrets/credentials.json`). You do not need to change those in `.env` when using Docker.
 

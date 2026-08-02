@@ -87,13 +87,28 @@ test("protects and renders the review dashboard with gazette status", async (t) 
   const response = await fetch(baseUrl, { headers: authHeaders() });
   const html = await response.text();
   assert.equal(response.status, 200);
-  assert.match(html, /Raconte ce moment/);
-  assert.match(html, /Publication sur 3 gazettes/);
+  assert.match(html, /Légende/);
+  assert.match(html, /lang-switch/);
+  assert.match(html, /🇫🇷/);
+  assert.match(html, /🇬🇧/);
   assert.match(html, /Mimose Obach/);
   assert.match(html, /Paul Floren/);
   assert.match(html, /Marie-emmanuelle Miraglio/);
   assert.match(html, /&lt;family&gt;\.jpg/);
   assert.doesNotMatch(html, /<family>/);
+});
+
+test("switches dashboard language to English via query flag", async (t) => {
+  const { baseUrl } = await withServer(t, async () => {});
+  const response = await fetch(`${baseUrl}/?lang=en`, {
+    headers: authHeaders(),
+  });
+  const html = await response.text();
+  assert.equal(response.status, 200);
+  assert.match(html, /html lang="en"/);
+  assert.match(html, /Caption/);
+  assert.match(html, /Publish/);
+  assert.match(response.headers.get("set-cookie") || "", /ui_lang=en/);
 });
 
 test("disables publish when Famileo quota is full", async (t) => {
@@ -128,7 +143,7 @@ test("disables publish when Famileo quota is full", async (t) => {
 
   const page = await fetch(baseUrl, { headers: authHeaders() });
   const html = await page.text();
-  assert.match(html, /Les 3 gazettes sont pleines/);
+  assert.match(html, /Gazettes pleines/);
   assert.match(html, /disabled/);
 
   const response = await fetch(`${baseUrl}/photos/1/publish`, {
