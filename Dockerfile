@@ -5,7 +5,12 @@ FROM mcr.microsoft.com/playwright:v1.62.1-jammy
 WORKDIR /app
 
 COPY package.json package-lock.json ./
-RUN npm ci --omit=dev
+# better-sqlite3 needs a native compile (no prebuild for this Node yet)
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends build-essential python3 \
+  && npm ci --omit=dev \
+  && apt-get purge -y --auto-remove build-essential \
+  && rm -rf /var/lib/apt/lists/*
 
 COPY src ./src
 COPY public ./public
