@@ -6,42 +6,35 @@ Self-hosted Node.js app: drop family photos in a shared **Google Drive** folder,
 Google Drive → poller → review queue → dashboard → Famileo wall(s)
 ```
 
-HEIC (iPhone) → JPEG, EXIF date/time kept when present, live gazette quotas. Google Photos albums are not supported as an inbox (API limited after March 2025).
-
-## Features
-
-- Shared Drive inbox (JPG, PNG, WEBP, GIF, HEIC/HEIF)
-- Password-protected caption UI (🇫🇷 / 🇬🇧)
-- Multi-gazette publish + quota meters
-- Docker / Portainer ready (`UI_LANG=fr|en`)
-
-## Setup secrets
-
-Do not commit these files (see `.gitignore`).
-
-### 1. `.env`
+## Quick start (Docker)
 
 ```bash
-cp .env.example .env
+git clone https://github.com/O-Plums/famileo-helper.git
+cd famileo-helper
 ```
 
-| Variable | Value |
+Put these **3 things** in the project root:
+
+| File | What |
 | --- | --- |
-| `DASHBOARD_PASSWORD` | Strong password for the review UI |
-| `DRIVE_FOLDER_ID` | ID from the Drive URL: `…/folders/<ID>` |
-| `FAMILEO_PAD_NAMES` | Exact gazette names, comma-separated |
-| `UI_LANG` | Default UI language: `fr` or `en` (flags in the UI still switch) |
+| `.env` | `cp .env.example .env` then fill password, Drive folder ID, pad names |
+| `credentials.json` | Google service-account key (rename the downloaded JSON) |
+| `auth/famileo-state.json` | Famileo session (see below) |
 
-### 2. Google service account
+Then:
 
-1. [Google Cloud Console](https://console.cloud.google.com/) → enable **Drive API**
-2. Create a service account → **Keys** → JSON
-3. Save as `credentials.json` (or set `GOOGLE_SERVICE_ACCOUNT_FILE` to the downloaded path)
-4. Share the Drive inbox folder with the service-account email, and with family members who upload photos
+```bash
+docker compose up -d --build
+```
 
-### 3. Famileo session
+Open **http://localhost:3210**
 
-One interactive login (reCAPTCHA). Password is not stored in `.env`:
+```bash
+docker compose logs -f      # follow logs
+docker compose down         # stop
+```
+
+### Famileo session (once, on a machine with a browser)
 
 ```bash
 npm install
@@ -49,35 +42,39 @@ npx playwright install chromium
 npm run famileo:login
 ```
 
-Session cookies go to `auth/famileo-state.json`. Re-run if publishes redirect to login.
+Creates `auth/famileo-state.json`. Copy that file into the cloned project if you logged in elsewhere. Re-run when publishes redirect to login.
 
-| Keep private | Contains |
-| --- | --- |
-| `.env` | Passwords and IDs |
-| `credentials.json` / `gen-lang-client-*.json` | Google private key |
-| `auth/` | Famileo session |
-| `data/` | Photos + SQLite DB |
+### Google Drive
 
-## Run (Docker)
+1. [Google Cloud Console](https://console.cloud.google.com/) → enable **Drive API**
+2. Service account → **Keys** → JSON → save as `credentials.json`
+3. Share the inbox Drive folder with the service-account email
+4. Put the folder ID in `.env` as `DRIVE_FOLDER_ID`
 
-```bash
-cp .env.example .env   # fill secrets above
-npm run famileo:login
-docker compose up -d --build
+### Layout after setup
+
+```text
+famileo-helper/
+├── .env
+├── credentials.json
+├── auth/famileo-state.json
+├── docker-compose.yml
+└── Dockerfile
 ```
 
-Dashboard: `http://<host>:3210`  
-Portainer and full details: [docs/setup.md](docs/setup.md)
+Do not commit `.env`, `credentials.json`, or `auth/` (already in `.gitignore`).
 
 ## Useful commands
 
 | Command | Purpose |
 | --- | --- |
-| `npm start` | Run locally (no Docker) |
+| `docker compose up -d --build` | Start |
 | `npm run famileo:login` | Save Famileo session |
 | `npm run famileo:verify` | Check session / pads |
+| `npm start` | Run without Docker |
 | `npm test` | Unit tests |
-| `docker compose up -d --build` | Start the stack |
+
+More detail: [docs/setup.md](docs/setup.md)
 
 ## License
 
