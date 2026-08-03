@@ -44,6 +44,8 @@ npm run famileo:login
 
 Creates `auth/famileo-state.json`. Copy that file into the cloned project if you logged in elsewhere. Re-run when publishes redirect to login.
 
+**Easier renewal:** after `npm run famileo:login` on your Mac, open the dashboard and upload `auth/famileo-state.json` via **Importer la session Famileo** (no `scp` needed).
+
 ### Google Drive
 
 1. [Google Cloud Console](https://console.cloud.google.com/) → enable **Drive API**

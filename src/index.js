@@ -111,6 +111,7 @@ async function main() {
     username: config.dashboardUsername,
     password: config.dashboardPassword,
     getGazetteStatus,
+    famileoAuthStateFile: config.famileoAuthStateFile,
     defaultLang: config.uiLang,
     liveReload,
   });

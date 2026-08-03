@@ -6,7 +6,7 @@ import test from "node:test";
 import { PhotoStore } from "../src/store.js";
 import { createWebApp } from "../src/web.js";
 
-async function withServer(t, publishPhoto, getGazetteStatus) {
+async function withServer(t, publishPhoto, getGazetteStatus, options = {}) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "famileo-web-"));
   const image = path.join(directory, "photo.jpg");
   fs.writeFileSync(image, "fake image");
@@ -17,11 +17,13 @@ async function withServer(t, publishPhoto, getGazetteStatus) {
     mimeType: "image/jpeg",
     localPath: image,
   });
+  const authFile = path.join(directory, "auth", "famileo-state.json");
   const app = createWebApp({
     store,
     publishPhoto,
     username: "family",
     password: "secret",
+    famileoAuthStateFile: options.famileoAuthStateFile ?? authFile,
     getGazetteStatus:
       getGazetteStatus ||
       (async () => ({
@@ -69,7 +71,7 @@ async function withServer(t, publishPhoto, getGazetteStatus) {
     store.close();
     fs.rmSync(directory, { recursive: true, force: true });
   });
-  return { store, baseUrl: `http://127.0.0.1:${port}` };
+  return { store, baseUrl: `http://127.0.0.1:${port}`, authFile, directory };
 }
 
 function authHeaders(extra = {}) {
@@ -207,4 +209,60 @@ test("publish tolerates Origin null without crashing", async (t) => {
 
   assert.equal(response.status, 302);
   assert.deepEqual(calls, [{ id: 1, caption: "Origin null case" }]);
+});
+
+test("accepts a Famileo session upload from the dashboard", async (t) => {
+  let forced = false;
+  const { baseUrl, authFile } = await withServer(
+    t,
+    async () => {},
+    async ({ force } = {}) => {
+      if (force) {
+        forced = true;
+      }
+      return {
+        ok: true,
+        publishableCount: 1,
+        padCount: 1,
+        gazettes: [],
+        fetchedAt: new Date().toISOString(),
+      };
+    },
+  );
+
+  const bad = await fetch(`${baseUrl}/famileo/session`, {
+    method: "POST",
+    headers: authHeaders({
+      "content-type": "application/json",
+      origin: baseUrl,
+    }),
+    body: JSON.stringify({ nope: true }),
+  });
+  assert.equal(bad.status, 400);
+
+  const state = {
+    cookies: [
+      {
+        name: "XSRF-TOKEN",
+        value: "abc",
+        domain: ".famileo.com",
+        path: "/",
+      },
+    ],
+    origins: [],
+  };
+  const ok = await fetch(`${baseUrl}/famileo/session`, {
+    method: "POST",
+    headers: authHeaders({
+      "content-type": "application/json",
+      origin: baseUrl,
+    }),
+    body: JSON.stringify(state),
+  });
+  const payload = await ok.json();
+  assert.equal(ok.status, 200);
+  assert.equal(payload.ok, true);
+  assert.equal(forced, true);
+  assert.equal(fs.existsSync(authFile), true);
+  assert.match(fs.readFileSync(authFile, "utf8"), /XSRF-TOKEN/);
 });

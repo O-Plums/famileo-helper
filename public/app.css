@@ -278,6 +278,51 @@ h1 {
   background: color-mix(in oklch, var(--amber) 28%, var(--paper));
 }
 
+.session-renew {
+  margin-top: 0.85rem;
+}
+
+.session-renew summary {
+  cursor: pointer;
+  color: var(--ink-soft);
+  font-size: 0.85rem;
+}
+
+.session-upload {
+  margin-top: 0.85rem;
+  display: grid;
+  gap: 0.55rem;
+  justify-items: start;
+}
+
+.session-upload__label {
+  margin: 0;
+  font-family: var(--display);
+  font-size: 0.95rem;
+  font-weight: 560;
+}
+
+.session-upload__btn {
+  cursor: pointer;
+}
+
+.session-upload__status {
+  margin: 0;
+  font-size: 0.85rem;
+}
+
+.session-upload__status--ok {
+  color: var(--sage);
+}
+
+.session-upload__status--err {
+  color: var(--danger);
+}
+
+.gazette--warn h2 {
+  font-size: 1.2rem;
+}
+
 .gazette code {
   font-size: 0.85em;
 }

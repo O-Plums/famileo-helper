@@ -29,6 +29,30 @@ function assertAuthState(authStateFile) {
   }
 }
 
+/** Playwright storageState shape (cookies required). */
+export function isFamileoStorageState(value) {
+  return (
+    value &&
+    typeof value === "object" &&
+    Array.isArray(value.cookies) &&
+    value.cookies.length > 0
+  );
+}
+
+export function saveFamileoAuthState(authStateFile, state) {
+  if (!isFamileoStorageState(state)) {
+    throw new Error(
+      "Fichier de session invalide (attendu: famileo-state.json de Playwright).",
+    );
+  }
+  fs.mkdirSync(path.dirname(authStateFile), { recursive: true, mode: 0o700 });
+  const tmp = `${authStateFile}.tmp`;
+  fs.writeFileSync(tmp, `${JSON.stringify(state, null, 2)}\n`, {
+    mode: 0o600,
+  });
+  fs.renameSync(tmp, authStateFile);
+}
+
 function readXsrfToken(cookies) {
   const match = cookies.find((cookie) => cookie.name === "XSRF-TOKEN");
   return match ? decodeURIComponent(match.value) : null;

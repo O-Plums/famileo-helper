@@ -46,6 +46,8 @@ npm run famileo:login
 
 Or copy an existing `auth/famileo-state.json` into the project.
 
+**Renewal without SSH:** on your Mac run `npm run famileo:login`, open the dashboard in the browser, then use **Importer la session Famileo** / **Renouveler la session** and pick the new `auth/famileo-state.json`.
+
 ### 4. Run
 
 ```text

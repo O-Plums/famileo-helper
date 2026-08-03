@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import express from "express";
-import { normalizeLayout } from "./famileo.js";
+import { normalizeLayout, saveFamileoAuthState } from "./famileo.js";
 import { localeFor, normalizeLang, statusLabels, t } from "./i18n.js";
 
 const DEV_RELOAD_SCRIPT = `(() => {
@@ -217,11 +217,33 @@ function langSwitcher(lang, selectedStatus) {
     </nav>`;
 }
 
+function sessionUploadMarkup(lang, { emphasize = false } = {}) {
+  const body = `
+    <div class="session-upload" data-session-upload>
+      <p class="session-upload__label">${escapeHtml(t(lang, "sessionUploadLabel"))}</p>
+      <label class="button button--quiet session-upload__btn">
+        ${escapeHtml(t(lang, "sessionUploadButton"))}
+        <input type="file" accept="application/json,.json" data-session-file hidden>
+      </label>
+      <p class="gazette__hint">${t(lang, "sessionLoginHint")}</p>
+      <p class="session-upload__status" data-session-status hidden></p>
+    </div>`;
+  if (!emphasize) {
+    return `
+      <details class="session-renew">
+        <summary>${escapeHtml(t(lang, "sessionRenewDetails"))}</summary>
+        ${body}
+      </details>`;
+  }
+  return body;
+}
+
 function gazettePanel(status, lang) {
   if (!status) {
     return `
       <section class="gazette" aria-label="${escapeHtml(t(lang, "gazetteAria"))}">
         <p class="gazette__hint">${escapeHtml(t(lang, "gazetteUnavailable"))}</p>
+        ${sessionUploadMarkup(lang, { emphasize: true })}
       </section>`;
   }
 
@@ -230,7 +252,7 @@ function gazettePanel(status, lang) {
       <section class="gazette gazette--warn" aria-label="${escapeHtml(t(lang, "gazetteAria"))}">
         <h2>${escapeHtml(t(lang, "sessionRenew"))}</h2>
         <p class="gazette__hint">${escapeHtml(status.error || t(lang, "sessionImpossible"))}</p>
-        <p class="gazette__hint">${t(lang, "sessionLoginHint")}</p>
+        ${sessionUploadMarkup(lang, { emphasize: true })}
       </section>`;
   }
 
@@ -334,6 +356,7 @@ function gazettePanel(status, lang) {
             )}</p>`
           : ""
       }
+      ${sessionUploadMarkup(lang)}
     </section>`;
 }
 
@@ -565,6 +588,7 @@ export function createWebApp({
   username,
   password,
   getGazetteStatus = async () => null,
+  famileoAuthStateFile = null,
   publicDirectory = path.resolve(process.cwd(), "public"),
   defaultLang = "fr",
   liveReload = false,
@@ -586,6 +610,7 @@ export function createWebApp({
   app.use(basicAuth(username, password, resolvedDefault));
   app.use(sameOriginForWrites(resolvedDefault));
   app.use(express.urlencoded({ extended: false, limit: "16kb" }));
+  app.use(express.json({ limit: "1mb" }));
   if (liveReload) {
     attachLiveReload(app, publicDirectory);
   }
@@ -621,6 +646,33 @@ export function createWebApp({
 
   app.get("/api/gazette-status", async (_request, response) => {
     response.json(await getGazetteStatus({ force: true }));
+  });
+
+  app.post("/famileo/session", async (request, response) => {
+    const lang = resolveLang(request, resolvedDefault);
+    if (!famileoAuthStateFile) {
+      return response.status(503).json({ ok: false, error: t(lang, "sessionImpossible") });
+    }
+    try {
+      saveFamileoAuthState(famileoAuthStateFile, request.body);
+      const status = await getGazetteStatus({ force: true });
+      if (!status?.ok) {
+        return response.status(400).json({
+          ok: false,
+          error: status?.error || t(lang, "sessionImpossible"),
+        });
+      }
+      return response.json({
+        ok: true,
+        message: t(lang, "sessionUploadOk"),
+        status,
+      });
+    } catch (error) {
+      return response.status(400).json({
+        ok: false,
+        error: error.message || t(lang, "sessionUploadBad"),
+      });
+    }
   });
 
   app.get("/photos/:id/image", (request, response) => {
