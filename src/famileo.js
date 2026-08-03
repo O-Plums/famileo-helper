@@ -5,6 +5,22 @@ import { chromium } from "playwright";
 const BASE_URL = "https://www.famileo.com";
 const PRESIGN_TYPE = "post.image";
 
+/** Famileo crop targets from their web editor (portrait 918×1322, landscape 1751×926). */
+const LAYOUT_TARGETS = {
+  portrait: { aspect: 918 / 1322, maxWidth: 918, maxHeight: 1322 },
+  full_page: { aspect: 918 / 1322, maxWidth: 918, maxHeight: 1322 },
+  landscape: { aspect: 1751 / 926, maxWidth: 1751, maxHeight: 926 },
+};
+
+export const LAYOUT_OPTIONS = ["portrait", "landscape", "full_page"];
+
+export function normalizeLayout(value, fallback = "portrait") {
+  const layout = String(value ?? "")
+    .trim()
+    .toLowerCase();
+  return LAYOUT_OPTIONS.includes(layout) ? layout : fallback;
+}
+
 function assertAuthState(authStateFile) {
   if (!fs.existsSync(authStateFile)) {
     throw new Error(
@@ -299,13 +315,13 @@ async function createPostOnPad(
   request,
   headers,
   padId,
-  { caption, imageKey, publishedAt, duplicatePadIds = [] },
+  { caption, imageKey, publishedAt, isFullPage = false, duplicatePadIds = [] },
 ) {
   const form = {
     text: caption.trim(),
     is_private: "false",
     is_mosaic_excluded: "false",
-    is_full_page: "false",
+    is_full_page: isFullPage ? "true" : "false",
     published_at: publishedAt || new Date().toISOString(),
     image: imageKey,
   };
@@ -336,11 +352,103 @@ async function createPostOnPad(
   return { reference, familyPost };
 }
 
+async function cropImageForLayout(page, localPath, layout) {
+  const target = LAYOUT_TARGETS[layout] ?? LAYOUT_TARGETS.portrait;
+  const ext = path.extname(localPath).toLowerCase();
+  const mimeType =
+    ext === ".png" ? "image/png" : ext === ".webp" ? "image/webp" : "image/jpeg";
+  const dataUrl = `data:${mimeType};base64,${fs.readFileSync(localPath).toString("base64")}`;
+
+  const jpegBytes = await page.evaluate(
+    async ({ dataUrl: src, aspect, maxWidth, maxHeight }) => {
+      const image = new Image();
+      await new Promise((resolve, reject) => {
+        image.onload = resolve;
+        image.onerror = () => reject(new Error("Could not decode image for crop"));
+        image.src = src;
+      });
+
+      const width = image.naturalWidth;
+      const height = image.naturalHeight;
+      if (!width || !height) {
+        throw new Error("Image has no dimensions");
+      }
+
+      let cropWidth;
+      let cropHeight;
+      let sx;
+      let sy;
+      if (width / height > aspect) {
+        cropHeight = height;
+        cropWidth = height * aspect;
+        sx = (width - cropWidth) / 2;
+        sy = 0;
+      } else {
+        cropWidth = width;
+        cropHeight = width / aspect;
+        sx = 0;
+        sy = (height - cropHeight) / 2;
+      }
+
+      let outWidth = Math.round(cropWidth);
+      let outHeight = Math.round(cropHeight);
+      if (outWidth > maxWidth || outHeight > maxHeight) {
+        const scale = Math.min(maxWidth / outWidth, maxHeight / outHeight);
+        outWidth = Math.max(1, Math.round(outWidth * scale));
+        outHeight = Math.max(1, Math.round(outHeight * scale));
+      }
+
+      const canvas = document.createElement("canvas");
+      canvas.width = outWidth;
+      canvas.height = outHeight;
+      const context = canvas.getContext("2d");
+      context.drawImage(
+        image,
+        sx,
+        sy,
+        cropWidth,
+        cropHeight,
+        0,
+        0,
+        outWidth,
+        outHeight,
+      );
+
+      const blob = await new Promise((resolve, reject) => {
+        canvas.toBlob(
+          (value) => (value ? resolve(value) : reject(new Error("Crop export failed"))),
+          "image/jpeg",
+          0.95,
+        );
+      });
+      return Array.from(new Uint8Array(await blob.arrayBuffer()));
+    },
+    {
+      dataUrl,
+      aspect: target.aspect,
+      maxWidth: target.maxWidth,
+      maxHeight: target.maxHeight,
+    },
+  );
+
+  const outPath = path.join(
+    path.dirname(localPath),
+    `${path.basename(localPath, path.extname(localPath))}.${layout}.jpg`,
+  );
+  fs.writeFileSync(outPath, Buffer.from(jpegBytes), { mode: 0o600 });
+  return outPath;
+}
+
 /**
  * Publish one photo+caption using the saved Famileo browser session.
  * Posts to every configured gazette (default: Dupont,Durand,Martin).
+ *
+ * @param {{ localPath: string, caption: string, takenAt?: string|null, layout?: string }} options
  */
-export async function publishToFamileo(config, { localPath, caption, takenAt = null }) {
+export async function publishToFamileo(
+  config,
+  { localPath, caption, takenAt = null, layout = "portrait" },
+) {
   if (!caption?.trim()) {
     throw new Error("Caption is required.");
   }
@@ -348,7 +456,11 @@ export async function publishToFamileo(config, { localPath, caption, takenAt = n
     throw new Error(`Photo file not found: ${localPath}`);
   }
 
+  const resolvedLayout = normalizeLayout(layout);
+  const isFullPage = resolvedLayout === "full_page";
+
   return withFamileoContext(config, async ({ request, headers, page }) => {
+    let croppedPath = null;
     try {
       await page.goto(config.famileoWallUrl, { waitUntil: "domcontentloaded" });
       await dismissCookieBanner(page);
@@ -392,7 +504,8 @@ export async function publishToFamileo(config, { localPath, caption, takenAt = n
       }
       publishedAt = publishedAt || new Date().toISOString();
 
-      const imageKey = await uploadPostImage(request, headers, localPath);
+      croppedPath = await cropImageForLayout(page, localPath, resolvedLayout);
+      const imageKey = await uploadPostImage(request, headers, croppedPath);
       const results = [];
 
       // Prefer Famileo's native duplication when every target still has room:
@@ -403,6 +516,7 @@ export async function publishToFamileo(config, { localPath, caption, takenAt = n
           caption,
           imageKey,
           publishedAt,
+          isFullPage,
           duplicatePadIds: rest.map((gazette) => gazette.padId),
         });
         for (const gazette of publishable) {
@@ -421,6 +535,7 @@ export async function publishToFamileo(config, { localPath, caption, takenAt = n
               caption,
               imageKey,
               publishedAt,
+              isFullPage,
             });
             results.push({
               padId: gazette.padId,
@@ -471,6 +586,7 @@ export async function publishToFamileo(config, { localPath, caption, takenAt = n
           padId: successes[0].padId,
           imageKey,
           publishedAt,
+          layout: resolvedLayout,
           results,
           partial: true,
           warning: `Publié sur ${successes.length}/${results.length} gazettes. Échecs: ${detail}`,
@@ -482,6 +598,7 @@ export async function publishToFamileo(config, { localPath, caption, takenAt = n
         padId: successes[0].padId,
         imageKey,
         publishedAt,
+        layout: resolvedLayout,
         results,
         partial: false,
       };
@@ -489,6 +606,14 @@ export async function publishToFamileo(config, { localPath, caption, takenAt = n
       const screenshot = await captureFailure(page, config.artifactsDir, "publish-failed");
       error.message = `${error.message} (screenshot: ${screenshot})`;
       throw error;
+    } finally {
+      if (croppedPath && croppedPath !== localPath) {
+        try {
+          fs.rmSync(croppedPath, { force: true });
+        } catch {
+          // Temp crop cleanup is best-effort.
+        }
+      }
     }
   });
 }

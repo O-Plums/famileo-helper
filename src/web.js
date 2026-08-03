@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import express from "express";
+import { normalizeLayout } from "./famileo.js";
 import { localeFor, normalizeLang, statusLabels, t } from "./i18n.js";
 
 const DEV_RELOAD_SCRIPT = `(() => {
@@ -366,6 +367,24 @@ function photoMarkup(photo, { canPublish, lang }) {
                 <textarea id="caption-${photo.id}" name="caption" maxlength="1000"
                   placeholder="${escapeHtml(t(lang, "captionPlaceholder"))}" required
                   data-caption-input>${escapeHtml(photo.caption)}</textarea>
+                <fieldset class="layout-options">
+                  <legend>${escapeHtml(t(lang, "layoutLegend"))}</legend>
+                  <div class="layout-options__row" role="radiogroup" aria-label="${escapeHtml(t(lang, "layoutLegend"))}">
+                    <label class="layout-option">
+                      <input type="radio" name="layout" value="portrait" checked>
+                      <span>${escapeHtml(t(lang, "layoutPortrait"))}</span>
+                    </label>
+                    <label class="layout-option">
+                      <input type="radio" name="layout" value="landscape">
+                      <span>${escapeHtml(t(lang, "layoutLandscape"))}</span>
+                    </label>
+                    <label class="layout-option">
+                      <input type="radio" name="layout" value="full_page">
+                      <span>${escapeHtml(t(lang, "layoutFullPage"))}</span>
+                    </label>
+                  </div>
+                  <p class="layout-options__hint">${escapeHtml(t(lang, "layoutHint"))}</p>
+                </fieldset>
                 <div class="form-meta">
                   <span data-caption-count>0 / 1000</span>
                   ${
@@ -621,7 +640,8 @@ export function createWebApp({
       if (gazetteStatus?.ok && (gazetteStatus.publishableCount ?? 0) === 0) {
         throw new Error(t(lang, "quotaBlocked"));
       }
-      const result = await publishPhoto(id, request.body.caption ?? "");
+      const layout = normalizeLayout(request.body.layout, "portrait");
+      const result = await publishPhoto(id, request.body.caption ?? "", { layout });
       await getGazetteStatus({ force: true });
       const message = result?.warning ? result.warning : t(lang, "publishedOk");
       return response.redirect(

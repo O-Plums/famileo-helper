@@ -83,3 +83,20 @@ test("requires caption before claiming", async (t) => {
   await assert.rejects(() => publisher.publishPhoto(1, "  "), /caption/i);
   assert.equal(store.getPhoto(1).status, "pending");
 });
+
+test("forwards layout option to Famileo publisher", async (t) => {
+  const store = createStore(t);
+  let received = null;
+  const publisher = createPublisher({
+    store,
+    config: {},
+    publishToFamileo: async (_config, options) => {
+      received = options;
+      return { reference: "layout-1" };
+    },
+  });
+
+  await publisher.publishPhoto(1, "Portrait please", { layout: "full_page" });
+  assert.equal(received.layout, "full_page");
+  assert.equal(store.getPhoto(1).status, "published");
+});

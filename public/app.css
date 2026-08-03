@@ -418,6 +418,70 @@ main {
   font-size: 0.78rem;
 }
 
+.layout-options {
+  margin: 0.75rem 0 0;
+  padding: 0;
+  border: 0;
+}
+
+.layout-options legend {
+  margin: 0 0 0.4rem;
+  padding: 0;
+  color: var(--ink-soft);
+  font-size: 0.72rem;
+  font-weight: 650;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.layout-options__row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.layout-option {
+  display: inline-flex;
+  cursor: pointer;
+}
+
+.layout-option input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.layout-option span {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.25rem;
+  padding: 0.35rem 0.7rem;
+  border: 1px solid var(--line);
+  background: color-mix(in oklch, var(--paper) 70%, white);
+  color: var(--ink-soft);
+  font-size: 0.78rem;
+  font-weight: 650;
+  transition: border-color 160ms ease, background 160ms ease, color 160ms ease;
+}
+
+.layout-option input:checked + span {
+  border-color: var(--tomato);
+  background: color-mix(in oklch, var(--tomato) 12%, white);
+  color: var(--ink);
+}
+
+.layout-option input:focus-visible + span {
+  outline: 2px solid var(--tomato);
+  outline-offset: 2px;
+}
+
+.layout-options__hint {
+  margin: 0.4rem 0 0;
+  color: var(--ink-soft);
+  font-size: 0.72rem;
+  line-height: 1.35;
+}
+
 textarea {
   width: 100%;
   min-height: 4.5rem;

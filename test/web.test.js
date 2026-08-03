@@ -89,6 +89,11 @@ test("protects and renders the review dashboard with gazette status", async (t) 
   assert.equal(response.status, 200);
   assert.match(html, /Légende/);
   assert.match(html, /lang-switch/);
+  assert.match(html, /layout-options/);
+  assert.match(html, /value="portrait"/);
+  assert.match(html, /value="landscape"/);
+  assert.match(html, /value="full_page"/);
+  assert.match(html, /Pleine page/);
   assert.match(html, /🇫🇷/);
   assert.match(html, /🇬🇧/);
   assert.match(html, /Mimose Obach/);
@@ -161,10 +166,13 @@ test("disables publish when Famileo quota is full", async (t) => {
 
 test("publishes once through the injected publisher", async (t) => {
   const calls = [];
-  const { baseUrl } = await withServer(t, async (id, caption) => {
-    calls.push({ id, caption });
+  const { baseUrl } = await withServer(t, async (id, caption, options) => {
+    calls.push({ id, caption, options });
   });
-  const body = new URLSearchParams({ caption: "At the seaside" });
+  const body = new URLSearchParams({
+    caption: "At the seaside",
+    layout: "landscape",
+  });
   const response = await fetch(`${baseUrl}/photos/1/publish`, {
     method: "POST",
     redirect: "manual",
@@ -176,7 +184,9 @@ test("publishes once through the injected publisher", async (t) => {
   });
 
   assert.equal(response.status, 302);
-  assert.deepEqual(calls, [{ id: 1, caption: "At the seaside" }]);
+  assert.deepEqual(calls, [
+    { id: 1, caption: "At the seaside", options: { layout: "landscape" } },
+  ]);
 });
 
 test("publish tolerates Origin null without crashing", async (t) => {

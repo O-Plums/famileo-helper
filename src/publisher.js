@@ -5,7 +5,7 @@
 export function createPublisher({ store, publishToFamileo, config, logger = console }) {
   let active = null;
 
-  async function publishPhoto(id, caption) {
+  async function publishPhoto(id, caption, options = {}) {
     if (active) {
       throw new Error("Another photo is already being published. Wait for it to finish.");
     }
@@ -21,6 +21,7 @@ export function createPublisher({ store, publishToFamileo, config, logger = cons
           localPath: claimed.local_path,
           caption: claimed.caption,
           takenAt: claimed.taken_at || null,
+          layout: options.layout,
         });
         const marked = store.markPublished(claimed.id, result.reference ?? null);
         if (!marked) {
