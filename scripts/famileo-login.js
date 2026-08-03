@@ -7,6 +7,7 @@ import { chromium } from "playwright";
 import { getConfig } from "../src/config.js";
 import {
   dismissCookieBanner,
+  ensureRememberMe,
   verifySession,
   waitForAuthenticatedSession,
 } from "../src/famileo.js";
@@ -40,6 +41,14 @@ async function main() {
       waitUntil: "domcontentloaded",
     });
     await dismissCookieBanner(page);
+    const remembered = await ensureRememberMe(page);
+    if (remembered) {
+      console.log('Checked "Remember me" / "Se souvenir de moi".');
+    } else {
+      console.log(
+        'Tip: tick "Se souvenir de moi" / "Remember me" before signing in.',
+      );
+    }
 
     console.log("Complete the login in the browser window…");
     await waitForAuthenticatedSession(page, config.famileoWallUrl);

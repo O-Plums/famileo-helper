@@ -79,7 +79,9 @@ npm install && npx playwright install chromium && npm start
 
 ## Backup
 
-Keep copies of `.env`, `credentials.json`, `auth/famileo-state.json`, and the Docker volume `famileo_data`. Re-run `npm run famileo:login` when the session expires, then `docker compose restart`.
+Keep copies of `.env`, `credentials.json`, `auth/famileo-state.json`, and the Docker volume `famileo_data`. Re-run `npm run famileo:login` when the session expires, then upload the new file from the dashboard (or `docker compose restart` if you replaced the file on disk).
+
+Famileo controls session length (their `REMEMBERME` cookie is typically about a week). This app cannot force a 1-month session. It does: check **Remember me** at login, and re-save cookies after each successful Famileo call so renewals stick. When it expires, use the dashboard upload.
 
 ## Security
 

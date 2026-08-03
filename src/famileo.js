@@ -119,7 +119,21 @@ async function withFamileoContext(config, run) {
     if (xsrf) {
       headers["X-XSRF-TOKEN"] = xsrf;
     }
-    return await run({ browser, context, page, headers, request: context.request });
+    const result = await run({
+      browser,
+      context,
+      page,
+      headers,
+      request: context.request,
+    });
+    // Famileo may rotate cookies on each visit — keep the file fresh.
+    try {
+      await context.storageState({ path: config.famileoAuthStateFile });
+      fs.chmodSync(config.famileoAuthStateFile, 0o600);
+    } catch {
+      // Non-fatal: publish/status already succeeded.
+    }
+    return result;
   } finally {
     await context.close();
     await browser.close();
@@ -143,6 +157,30 @@ export async function dismissCookieBanner(page) {
       // Banner may already be gone.
     }
   }
+}
+
+/** Check Famileo's "Remember me" so the server issues a longer-lived cookie. */
+export async function ensureRememberMe(page) {
+  const candidates = [
+    page.getByLabel(/se souvenir|remember me|rester connect/i),
+    page.locator('input[name*="remember" i]'),
+    page.locator('input[id*="remember" i]'),
+    page.locator('input[type="checkbox"]').filter({ hasText: /se souvenir|remember/i }),
+  ];
+  for (const locator of candidates) {
+    try {
+      const box = locator.first();
+      if (await box.isVisible({ timeout: 1_000 })) {
+        if (!(await box.isChecked())) {
+          await box.check({ force: true });
+        }
+        return true;
+      }
+    } catch {
+      // Try next selector.
+    }
+  }
+  return false;
 }
 
 export async function waitForAuthenticatedSession(page, wallUrl, timeoutMs = 10 * 60_000) {
