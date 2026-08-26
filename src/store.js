@@ -132,6 +132,35 @@ export class PhotoStore {
     })();
   }
 
+  claimMontage(primaryId, extraIds, caption) {
+    const extras = [...new Set(extraIds.map(Number))].filter((id) => id !== primaryId);
+    if (extras.length < 1 || extras.length > 3) {
+      throw new Error("A montage needs 2 to 4 photos.");
+    }
+    return this.db.transaction(() => {
+      const primary = this.claimForPublishing(primaryId, caption);
+      if (!primary) {
+        return null;
+      }
+      const claimedExtras = [];
+      for (const id of extras) {
+        const result = this.db
+          .prepare(
+            `UPDATE photos
+             SET caption = ?, status = 'publishing', last_error = NULL,
+                 updated_at = CURRENT_TIMESTAMP
+             WHERE id = ? AND status IN ('pending', 'failed')`,
+          )
+          .run(primary.caption, id);
+        if (result.changes !== 1) {
+          throw new Error("A montage photo is no longer available.");
+        }
+        claimedExtras.push(this.getPhoto(id));
+      }
+      return { primary, extras: claimedExtras };
+    })();
+  }
+
   markPublished(id, famileoReference = null) {
     return this.db
       .prepare(

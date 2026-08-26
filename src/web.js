@@ -1,9 +1,16 @@
-import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import express from "express";
 import { normalizeLayout, saveFamileoAuthState } from "./famileo.js";
 import { localeFor, normalizeLang, statusLabels, t } from "./i18n.js";
+import { ensureThumb } from "./images.js";
+import {
+  MAX_MONTAGE_PHOTOS,
+  MIN_MONTAGE_PHOTOS,
+  MONTAGE_TEMPLATES,
+  normalizeMontageTemplate,
+  parseExtraIds,
+} from "./montage.js";
 
 const DEV_RELOAD_SCRIPT = `(() => {
   let reloading = false;
@@ -19,7 +26,14 @@ const DEV_RELOAD_SCRIPT = `(() => {
     };
     events.onerror = () => {
       events.close();
-      setTimeout(reload, 400);
+      setTimeout(() => {
+        fetch("/health", { cache: "no-store" })
+          .then((response) => {
+            if (response.ok) reload();
+            else connect();
+          })
+          .catch(connect);
+      }, 800);
     };
   };
   connect();
@@ -32,15 +46,6 @@ function escapeHtml(value = "") {
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;")
     .replaceAll("'", "&#039;");
-}
-
-function secureEqual(actual, expected) {
-  const actualBuffer = Buffer.from(actual);
-  const expectedBuffer = Buffer.from(expected);
-  return (
-    actualBuffer.length === expectedBuffer.length &&
-    crypto.timingSafeEqual(actualBuffer, expectedBuffer)
-  );
 }
 
 function parseCookies(header = "") {
@@ -78,32 +83,6 @@ function resolveLang(request, defaultLang = "fr") {
     return cookieLang;
   }
   return normalizeLang(defaultLang, "fr");
-}
-
-function basicAuth(username, password, defaultLang) {
-  return (request, response, next) => {
-    const [scheme, encoded = ""] = (request.get("authorization") ?? "").split(" ");
-    let suppliedUsername = "";
-    let suppliedPassword = "";
-    if (scheme === "Basic") {
-      [suppliedUsername, suppliedPassword] = Buffer.from(encoded, "base64")
-        .toString("utf8")
-        .split(/:(.*)/s, 2);
-    }
-
-    if (
-      secureEqual(suppliedUsername, username) &&
-      secureEqual(suppliedPassword, password)
-    ) {
-      return next();
-    }
-    const lang = resolveLang(request, defaultLang);
-    response.set(
-      "WWW-Authenticate",
-      `Basic realm="${t(lang, "authRealm")}", charset="UTF-8"`,
-    );
-    return response.status(401).send(t(lang, "authRequired"));
-  };
 }
 
 function hostsMatch(candidate, hostHeader) {
@@ -360,17 +339,83 @@ function gazettePanel(status, lang) {
     </section>`;
 }
 
-function photoMarkup(photo, { canPublish, lang }) {
+function montageCandidatesJson(photos) {
+  const payload = photos
+    .filter((photo) => photo.status === "pending" || photo.status === "failed")
+    .map((photo) => ({ id: photo.id, name: photo.drive_name }));
+  return JSON.stringify(payload).replaceAll("<", "\\u003c");
+}
+
+function montagePanel(lang, { canMontage = false } = {}) {
+  const templates = MONTAGE_TEMPLATES.map((template) => {
+    const cells = Array.from(
+      { length: template.photoCount },
+      () => "<i></i>",
+    ).join("");
+    return `
+      <label class="montage-tpl" data-count="${template.photoCount}">
+        <input type="radio" name="montage_template" value="${escapeHtml(template.id)}"
+          data-montage-template data-count="${template.photoCount}"
+          data-icon="${escapeHtml(template.icon)}" data-orientation="${escapeHtml(template.orientation)}">
+        <span class="montage-icon montage-icon--${escapeHtml(template.icon)}" aria-hidden="true">${cells}</span>
+        <span class="visually-hidden">${escapeHtml(
+          t(lang, "montageTemplate", {
+            n: template.photoCount,
+            orientation: t(
+              lang,
+              template.orientation === "landscape" ? "layoutLandscape" : "layoutPortrait",
+            ),
+          }),
+        )}</span>
+      </label>`;
+  }).join("");
+
+  return `
+    <div class="montage-panel" data-montage-panel hidden>
+      <div class="montage-preview" data-montage-preview data-orientation="portrait"
+        aria-label="${escapeHtml(t(lang, "montagePreview"))}">
+        <div class="montage-preview__grid montage-icon--p5050" data-montage-grid>
+          <img alt="" data-slot>
+          <img alt="" data-slot>
+          <img alt="" data-slot>
+          <img alt="" data-slot>
+        </div>
+      </div>
+      <div class="montage-tpls" role="radiogroup" aria-label="${escapeHtml(t(lang, "montageLayouts"))}">
+        ${templates}
+      </div>
+      <div class="montage-add">
+        <p>${escapeHtml(t(lang, "montageAddPhoto"))}</p>
+        <p data-montage-count>1 / ${MAX_MONTAGE_PHOTOS}</p>
+      </div>
+      <p class="layout-options__hint montage-need" data-montage-need hidden>
+        ${escapeHtml(t(lang, "montageNeedPhotos"))}
+      </p>
+      <div class="montage-picker" data-montage-picker>
+        ${
+          canMontage
+            ? ""
+            : `<p class="layout-options__hint">${escapeHtml(t(lang, "montageNoOthers"))}</p>`
+        }
+      </div>
+      <label class="layout-option montage-fullpage">
+        <input type="checkbox" name="montage_full_page" value="1">
+        <span>${escapeHtml(t(lang, "layoutFullPage"))}</span>
+      </label>
+    </div>`;
+}
+
+function photoMarkup(photo, { canPublish, blockKey, lang, canMontage = false }) {
   const labels = statusLabels(lang);
   const editable = photo.status === "pending" || photo.status === "failed";
   const status = labels[photo.status] ?? photo.status;
   const disabled = editable && !canPublish;
   return `
-    <article class="story story--${escapeHtml(photo.status)}">
+    <article class="story story--${escapeHtml(photo.status)}" data-photo-id="${photo.id}">
       <figure class="story__photo">
-        <img src="/photos/${photo.id}/image" alt="${escapeHtml(
+        <img src="/photos/${photo.id}/thumb" alt="${escapeHtml(
           t(lang, "photoAlt", { name: photo.drive_name }),
-        )}" loading="lazy" decoding="async">
+        )}" width="140" height="140" loading="lazy" decoding="async">
         <figcaption class="status">${escapeHtml(status)}</figcaption>
       </figure>
       <div class="story__body">
@@ -405,20 +450,28 @@ function photoMarkup(photo, { canPublish, lang }) {
                       <input type="radio" name="layout" value="full_page">
                       <span>${escapeHtml(t(lang, "layoutFullPage"))}</span>
                     </label>
+                    <label class="layout-option">
+                      <input type="radio" name="layout" value="montage" ${canMontage ? "" : "disabled"}>
+                      <span>${escapeHtml(t(lang, "layoutMontage"))}</span>
+                    </label>
                   </div>
-                  <p class="layout-options__hint">${escapeHtml(t(lang, "layoutHint"))}</p>
+                  <p class="layout-options__hint layout-options__intro">${escapeHtml(
+                    t(lang, canMontage ? "layoutHintMontage" : "layoutHint"),
+                  )}</p>
+                  ${montagePanel(lang, { canMontage })}
                 </fieldset>
                 <div class="form-meta">
                   <span data-caption-count>0 / 1000</span>
                   ${
                     disabled
-                      ? `<span class="form-meta__warn">${escapeHtml(t(lang, "publishBlocked"))}</span>`
+                      ? `<span class="form-meta__warn">${escapeHtml(t(lang, blockKey || "publishBlocked"))}</span>`
                       : ""
                   }
                 </div>
                 ${photo.last_error ? `<p class="error" role="alert">${escapeHtml(photo.last_error)}</p>` : ""}
                 <div class="actions">
-                  <button class="button button--primary" type="submit" ${disabled ? "disabled" : ""}>
+                  <button class="button button--primary" type="submit" data-publish
+                    ${disabled ? 'disabled data-blocked="true"' : ""}>
                     ${escapeHtml(t(lang, "publishButton"))}
                   </button>
                   <button class="button button--quiet" type="submit"
@@ -500,9 +553,17 @@ function renderPage(photos, selectedStatus, message, gazetteStatus, lang, liveRe
   const visible = selectedStatus
     ? photos.filter((photo) => photo.status === selectedStatus)
     : photos;
+  const montageReady = photos.filter(
+    (photo) => photo.status === "pending" || photo.status === "failed",
+  );
   const canPublish = Boolean(
     gazetteStatus?.ok && (gazetteStatus.publishableCount ?? 0) > 0,
   );
+  const blockKey = !gazetteStatus?.ok
+    ? "sessionRenew"
+    : (gazetteStatus.publishableCount ?? 0) === 0
+      ? "publishBlocked"
+      : null;
   const pendingCount = counts.pending;
   const tabs = Object.entries(labels)
     .map(
@@ -535,6 +596,9 @@ function renderPage(photos, selectedStatus, message, gazetteStatus, lang, liveRe
       <meta name="viewport" content="width=device-width, initial-scale=1">
       <meta name="color-scheme" content="light">
       <title>${escapeHtml(t(lang, "title"))}</title>
+      <link rel="preconnect" href="https://fonts.googleapis.com">
+      <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+      <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,400;9..40,500;9..40,650&family=Fraunces:opsz,wght@9..144,560;9..144,700&display=swap">
       <link rel="stylesheet" href="/app.css">
       <script src="/app.js" defer></script>
       ${liveReload ? '<script src="/__dev/reload.js" defer></script>' : ""}
@@ -556,7 +620,14 @@ function renderPage(photos, selectedStatus, message, gazetteStatus, lang, liveRe
             ${
               visible.length
                 ? visible
-                    .map((photo) => photoMarkup(photo, { canPublish, lang }))
+                    .map((photo) =>
+                      photoMarkup(photo, {
+                        canPublish,
+                        blockKey,
+                        lang,
+                        canMontage: montageReady.some((entry) => entry.id !== photo.id),
+                      }),
+                    )
                     .join("")
                 : `<div class="empty">
                     <h2>${escapeHtml(
@@ -576,6 +647,7 @@ function renderPage(photos, selectedStatus, message, gazetteStatus, lang, liveRe
             : ""
         }
       </div>
+      <script type="application/json" id="montage-photos">${montageCandidatesJson(photos)}</script>
     </body>
   </html>`;
 }
@@ -585,8 +657,6 @@ const STATUS_KEYS = ["pending", "failed", "publishing", "published", "skipped"];
 export function createWebApp({
   store,
   publishPhoto,
-  username,
-  password,
   getGazetteStatus = async () => null,
   famileoAuthStateFile = null,
   publicDirectory = path.resolve(process.cwd(), "public"),
@@ -597,8 +667,10 @@ export function createWebApp({
   const app = express();
   app.disable("x-powered-by");
   app.use((request, response, next) => {
+    if (!request.path.startsWith("/photos/")) {
+      response.set("Cache-Control", "no-store");
+    }
     response.set({
-      "Cache-Control": "no-store",
       "Content-Security-Policy":
         "default-src 'self'; img-src 'self' data:; style-src 'self' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; script-src 'self'; form-action 'self'; frame-ancestors 'none'",
       "Referrer-Policy": "no-referrer",
@@ -607,7 +679,7 @@ export function createWebApp({
     });
     next();
   });
-  app.use(basicAuth(username, password, resolvedDefault));
+  // No login: intended for VPN / private network only.
   app.use(sameOriginForWrites(resolvedDefault));
   app.use(express.urlencoded({ extended: false, limit: "16kb" }));
   app.use(express.json({ limit: "1mb" }));
@@ -675,13 +747,34 @@ export function createWebApp({
     }
   });
 
+  function sendPhoto(response, filePath, mimeType, maxAgeSeconds = 86_400) {
+    return response.type(mimeType).sendFile(path.resolve(filePath), {
+      maxAge: maxAgeSeconds * 1000,
+      lastModified: true,
+    });
+  }
+
+  app.get("/photos/:id/thumb", async (request, response) => {
+    const photo = store.getPhoto(Number(request.params.id));
+    if (!photo) {
+      const lang = resolveLang(request, resolvedDefault);
+      return response.status(404).send(t(lang, "photoNotFound"));
+    }
+    try {
+      const thumbPath = await ensureThumb(photo.local_path);
+      return sendPhoto(response, thumbPath, "image/jpeg");
+    } catch {
+      return sendPhoto(response, photo.local_path, photo.mime_type, 60);
+    }
+  });
+
   app.get("/photos/:id/image", (request, response) => {
     const photo = store.getPhoto(Number(request.params.id));
     if (!photo) {
       const lang = resolveLang(request, resolvedDefault);
       return response.status(404).send(t(lang, "photoNotFound"));
     }
-    return response.type(photo.mime_type).sendFile(path.resolve(photo.local_path));
+    return sendPhoto(response, photo.local_path, photo.mime_type);
   });
 
   app.post("/photos/:id/publish", async (request, response) => {
@@ -692,8 +785,33 @@ export function createWebApp({
       if (gazetteStatus?.ok && (gazetteStatus.publishableCount ?? 0) === 0) {
         throw new Error(t(lang, "quotaBlocked"));
       }
-      const layout = normalizeLayout(request.body.layout, "portrait");
-      const result = await publishPhoto(id, request.body.caption ?? "", { layout });
+      const isMontage = request.body.layout === "montage";
+      const extraIds = isMontage ? parseExtraIds(request.body.extra_ids, id) : [];
+      if (isMontage && extraIds.length < MIN_MONTAGE_PHOTOS - 1) {
+        throw new Error(t(lang, "montageNeedPhotos"));
+      }
+      for (const extraId of extraIds) {
+        const extra = store.getPhoto(extraId);
+        if (!extra || !["pending", "failed"].includes(extra.status)) {
+          throw new Error(t(lang, "montageUnavailable"));
+        }
+      }
+      const template = isMontage
+        ? normalizeMontageTemplate(request.body.montage_template, extraIds.length + 1)
+        : null;
+      if (isMontage && !template) {
+        throw new Error(t(lang, "montageNeedPhotos"));
+      }
+      const layout = isMontage
+        ? request.body.montage_full_page
+          ? "full_page"
+          : "portrait"
+        : normalizeLayout(request.body.layout, "portrait");
+      const result = await publishPhoto(id, request.body.caption ?? "", {
+        layout,
+        extraIds,
+        montageTemplate: template?.id,
+      });
       await getGazetteStatus({ force: true });
       const message = result?.warning ? result.warning : t(lang, "publishedOk");
       return response.redirect(

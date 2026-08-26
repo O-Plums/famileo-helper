@@ -2,6 +2,7 @@ import fsp from "node:fs/promises";
 import path from "node:path";
 import convert from "heic-convert";
 import exifr from "exifr";
+import sharp from "sharp";
 
 const HEIC_EXTENSIONS = new Set([".heic", ".heif"]);
 const HEIC_MIME_TYPES = new Set([
@@ -140,6 +141,80 @@ export async function ensureJpegForPipeline(localPath, { name, mimeType } = {}, 
     mimeType: "image/jpeg",
     converted: true,
   };
+}
+
+const THUMB_MAX_EDGE = 360;
+const thumbJobs = new Map();
+
+export function thumbPathFor(localPath) {
+  const ext = path.extname(localPath);
+  const base = ext ? localPath.slice(0, -ext.length) : localPath;
+  return `${base}.thumb.jpg`;
+}
+
+/**
+ * Dashboard-sized JPEG next to the original. Reuses the file if it is already
+ * newer than the source. Concurrent callers share the same in-flight job.
+ */
+export function ensureThumb(localPath) {
+  const existing = thumbJobs.get(localPath);
+  if (existing) {
+    return existing;
+  }
+  const job = createThumb(localPath).finally(() => {
+    thumbJobs.delete(localPath);
+  });
+  thumbJobs.set(localPath, job);
+  return job;
+}
+
+async function createThumb(localPath) {
+  const thumbPath = thumbPathFor(localPath);
+  const source = await fsp.stat(localPath);
+  try {
+    const thumb = await fsp.stat(thumbPath);
+    if (thumb.mtimeMs >= source.mtimeMs && thumb.size > 0) {
+      return thumbPath;
+    }
+  } catch {
+    // Missing thumb is the usual first-request case.
+  }
+
+  const temporaryPath = `${thumbPath}.part`;
+  try {
+    await sharp(localPath)
+      .autoOrient()
+      .resize(THUMB_MAX_EDGE, THUMB_MAX_EDGE, {
+        fit: "inside",
+        withoutEnlargement: true,
+      })
+      .jpeg({ quality: 70, mozjpeg: true })
+      .toFile(temporaryPath);
+    await fsp.chmod(temporaryPath, 0o600);
+    await fsp.rename(temporaryPath, thumbPath);
+    return thumbPath;
+  } catch (error) {
+    await fsp.rm(temporaryPath, { force: true });
+    throw error;
+  }
+}
+
+export async function warmThumbs(photos = [], logger = console) {
+  let ready = 0;
+  for (const photo of photos) {
+    if (!photo?.local_path) {
+      continue;
+    }
+    try {
+      await ensureThumb(photo.local_path);
+      ready += 1;
+    } catch (error) {
+      logger.warn?.(
+        `[thumbs] ${path.basename(photo.local_path)}: ${error.message || error}`,
+      );
+    }
+  }
+  return ready;
 }
 
 function guessMimeFromPath(filePath) {

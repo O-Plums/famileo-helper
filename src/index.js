@@ -10,6 +10,7 @@ import {
 import { publishToFamileo, fetchGazetteStatus, createGazetteStatusProvider } from "./famileo.js";
 import { createPublisher } from "./publisher.js";
 import { PhotoStore } from "./store.js";
+import { warmThumbs } from "./images.js";
 import { createWebApp } from "./web.js";
 
 function stamp() {
@@ -108,8 +109,6 @@ async function main() {
   const app = createWebApp({
     store,
     publishPhoto: publisher.publishPhoto,
-    username: config.dashboardUsername,
-    password: config.dashboardPassword,
     getGazetteStatus,
     famileoAuthStateFile: config.famileoAuthStateFile,
     defaultLang: config.uiLang,
@@ -120,6 +119,13 @@ async function main() {
     console.info(
       `[${stamp()}] Dashboard ready on http://${config.host}:${config.port}`,
     );
+  });
+
+  warmThumbs(store.listPhotos(), console).then((ready) => {
+    const total = store.listPhotos().length;
+    if (total) {
+      console.info(`[${stamp()}] Thumbnails ready ${ready}/${total}`);
+    }
   });
 
   await pollDrive("startup");

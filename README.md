@@ -17,7 +17,7 @@ Put these **3 things** in the project root:
 
 | File | What |
 | --- | --- |
-| `.env` | `cp .env.example .env` then fill password, Drive folder ID, pad names |
+| `.env` | `cp .env.example .env` then fill Drive folder ID, pad names |
 | `credentials.json` | Google service-account key (rename the downloaded JSON) |
 | `auth/famileo-state.json` | Famileo session (see below) |
 

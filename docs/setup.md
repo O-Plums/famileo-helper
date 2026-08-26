@@ -23,7 +23,6 @@ cp .env.example .env
 
 | Variable | Purpose |
 | --- | --- |
-| `DASHBOARD_PASSWORD` | Review UI password |
 | `DRIVE_FOLDER_ID` | From Drive URL `…/folders/<ID>` |
 | `FAMILEO_PAD_NAMES` | Exact gazette names, comma-separated |
 | `UI_LANG` | `fr` or `en` |
@@ -85,4 +84,4 @@ Famileo controls session length (their `REMEMBERME` cookie is typically about a 
 
 ## Security
 
-Prefer LAN-only access. Do not commit secrets (see `.gitignore`). Famileo session cookies are as sensitive as a password.
+No dashboard login — keep the app on VPN / private network only. Do not commit secrets (see `.gitignore`). Famileo session cookies are as sensitive as a password.

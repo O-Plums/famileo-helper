@@ -39,8 +39,6 @@ export function getConfig({ validateSecrets = true } = {}) {
         process.env.POLL_INTERVAL_SECONDS,
         300,
       ) * 1_000,
-    dashboardUsername: process.env.DASHBOARD_USERNAME ?? "admin",
-    dashboardPassword: process.env.DASHBOARD_PASSWORD,
     driveFolderId: process.env.DRIVE_FOLDER_ID,
     googleServiceAccountFile: resolveFromCwd(
       process.env.GOOGLE_SERVICE_ACCOUNT_FILE ?? "./credentials.json",
@@ -64,7 +62,6 @@ export function getConfig({ validateSecrets = true } = {}) {
   };
 
   if (validateSecrets) {
-    required("DASHBOARD_PASSWORD", config.dashboardPassword);
     required("DRIVE_FOLDER_ID", config.driveFolderId);
   }
 

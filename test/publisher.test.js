@@ -84,6 +84,39 @@ test("requires caption before claiming", async (t) => {
   assert.equal(store.getPhoto(1).status, "pending");
 });
 
+test("forwards montage extras to Famileo publisher", async (t) => {
+  const store = createStore(t);
+  store.addPhoto({
+    driveFileId: "drive-pub-2",
+    driveName: "other.jpg",
+    mimeType: "image/jpeg",
+    localPath: "/tmp/other.jpg",
+  });
+  let received = null;
+  const publisher = createPublisher({
+    store,
+    config: {},
+    publishToFamileo: async (_config, options) => {
+      received = options;
+      return { reference: "montage-1" };
+    },
+  });
+
+  await publisher.publishPhoto(1, "Weekend", {
+    layout: "portrait",
+    extraIds: [2],
+    montageTemplate: "photoMontageTemplateTwoImagesPortrait5050",
+  });
+
+  assert.equal(received.extraPaths.length, 1);
+  assert.equal(
+    received.montageTemplate,
+    "photoMontageTemplateTwoImagesPortrait5050",
+  );
+  assert.equal(store.getPhoto(1).status, "published");
+  assert.equal(store.getPhoto(2).status, "published");
+});
+
 test("forwards layout option to Famileo publisher", async (t) => {
   const store = createStore(t);
   let received = null;

@@ -14,7 +14,7 @@
     "test": "node --test",
     "famileo:verify": "node scripts/famileo-verify.js",
     "famileo:e2e": "node scripts/famileo-e2e-publish.js",
-    "check": "node --check src/config.js src/drive.js src/famileo.js src/i18n.js src/images.js src/index.js src/publisher.js src/store.js src/web.js scripts/famileo-login.js scripts/famileo-verify.js scripts/famileo-e2e-publish.js",
+    "check": "node --check src/config.js src/drive.js src/famileo.js src/i18n.js src/images.js src/index.js src/montage.js src/publisher.js src/store.js src/web.js scripts/famileo-login.js scripts/famileo-verify.js scripts/famileo-e2e-publish.js",
     "docker:up": "docker compose up -d --build",
     "docker:down": "docker compose down",
     "docker:logs": "docker compose logs -f famileo-auto"
@@ -26,6 +26,7 @@
     "express": "^5.2.1",
     "googleapis": "^173.0.0",
     "heic-convert": "^2.1.0",
-    "playwright": "^1.62.1"
+    "playwright": "^1.62.1",
+    "sharp": "^0.35.3"
   }
 }

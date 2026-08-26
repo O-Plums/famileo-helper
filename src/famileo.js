@@ -1,15 +1,28 @@
 import fs from "node:fs";
 import path from "node:path";
 import { chromium } from "playwright";
+import { CANVAS, getMontagePlan, normalizeMontageTemplate } from "./montage.js";
 
 const BASE_URL = "https://www.famileo.com";
 const PRESIGN_TYPE = "post.image";
 
 /** Famileo crop targets from their web editor (portrait 918×1322, landscape 1751×926). */
 const LAYOUT_TARGETS = {
-  portrait: { aspect: 918 / 1322, maxWidth: 918, maxHeight: 1322 },
-  full_page: { aspect: 918 / 1322, maxWidth: 918, maxHeight: 1322 },
-  landscape: { aspect: 1751 / 926, maxWidth: 1751, maxHeight: 926 },
+  portrait: {
+    aspect: CANVAS.portrait.width / CANVAS.portrait.height,
+    maxWidth: CANVAS.portrait.width,
+    maxHeight: CANVAS.portrait.height,
+  },
+  full_page: {
+    aspect: CANVAS.portrait.width / CANVAS.portrait.height,
+    maxWidth: CANVAS.portrait.width,
+    maxHeight: CANVAS.portrait.height,
+  },
+  landscape: {
+    aspect: CANVAS.landscape.width / CANVAS.landscape.height,
+    maxWidth: CANVAS.landscape.width,
+    maxHeight: CANVAS.landscape.height,
+  },
 };
 
 export const LAYOUT_OPTIONS = ["portrait", "landscape", "full_page"];
@@ -377,7 +390,14 @@ async function createPostOnPad(
   request,
   headers,
   padId,
-  { caption, imageKey, publishedAt, isFullPage = false, duplicatePadIds = [] },
+  {
+    caption,
+    imageKey,
+    publishedAt,
+    isFullPage = false,
+    duplicatePadIds = [],
+    montageLayoutKey = null,
+  },
 ) {
   const form = {
     text: caption.trim(),
@@ -387,6 +407,9 @@ async function createPostOnPad(
     published_at: publishedAt || new Date().toISOString(),
     image: imageKey,
   };
+  if (montageLayoutKey) {
+    form.photo_montage_layout = montageLayoutKey;
+  }
   if (duplicatePadIds.length) {
     form.duplicate_options = JSON.stringify(
       duplicatePadIds.map((id) => ({ pad_id: id })),
@@ -501,15 +524,108 @@ async function cropImageForLayout(page, localPath, layout) {
   return outPath;
 }
 
+function imagePayload(localPath) {
+  const ext = path.extname(localPath).toLowerCase();
+  const mimeType =
+    ext === ".png" ? "image/png" : ext === ".webp" ? "image/webp" : "image/jpeg";
+  return {
+    mimeType,
+    dataUrl: `data:${mimeType};base64,${fs.readFileSync(localPath).toString("base64")}`,
+  };
+}
+
+async function composeMontage(page, localPaths, template) {
+  const plan = getMontagePlan(template);
+  const images = localPaths.map((localPath) => imagePayload(localPath));
+  const jpegBytes = await page.evaluate(
+    async ({ images: sources, plan: layout }) => {
+      async function loadImage(src) {
+        const image = new Image();
+        await new Promise((resolve, reject) => {
+          image.onload = resolve;
+          image.onerror = () => reject(new Error("Could not decode montage image"));
+          image.src = src;
+        });
+        return image;
+      }
+
+      function drawCover(context, image, dx, dy, dw, dh) {
+        const width = image.naturalWidth;
+        const height = image.naturalHeight;
+        if (!width || !height) {
+          throw new Error("Image has no dimensions");
+        }
+        const aspect = dw / dh;
+        let cropWidth;
+        let cropHeight;
+        let sx;
+        let sy;
+        if (width / height > aspect) {
+          cropHeight = height;
+          cropWidth = height * aspect;
+          sx = (width - cropWidth) / 2;
+          sy = 0;
+        } else {
+          cropWidth = width;
+          cropHeight = width / aspect;
+          sx = 0;
+          sy = (height - cropHeight) / 2;
+        }
+        context.drawImage(image, sx, sy, cropWidth, cropHeight, dx, dy, dw, dh);
+      }
+
+      const canvas = document.createElement("canvas");
+      canvas.width = layout.width;
+      canvas.height = layout.height;
+      const context = canvas.getContext("2d");
+      context.fillStyle = "#ffffff";
+      context.fillRect(0, 0, layout.width, layout.height);
+
+      for (const [index, source] of sources.entries()) {
+        const slot = layout.slots[index];
+        if (!slot) {
+          continue;
+        }
+        const image = await loadImage(source.dataUrl);
+        drawCover(context, image, slot.left, slot.top, slot.width, slot.height);
+      }
+
+      const blob = await new Promise((resolve, reject) => {
+        canvas.toBlob(
+          (value) => (value ? resolve(value) : reject(new Error("Montage export failed"))),
+          "image/jpeg",
+          0.95,
+        );
+      });
+      return Array.from(new Uint8Array(await blob.arrayBuffer()));
+    },
+    { images, plan },
+  );
+
+  const outPath = path.join(
+    path.dirname(localPaths[0]),
+    `${path.basename(localPaths[0], path.extname(localPaths[0]))}.montage.jpg`,
+  );
+  fs.writeFileSync(outPath, Buffer.from(jpegBytes), { mode: 0o600 });
+  return outPath;
+}
+
 /**
  * Publish one photo+caption using the saved Famileo browser session.
  * Posts to every configured gazette (default: Dupont,Durand,Martin).
  *
- * @param {{ localPath: string, caption: string, takenAt?: string|null, layout?: string }} options
+ * @param {{ localPath: string, extraPaths?: string[], caption: string, takenAt?: string|null, layout?: string, montageTemplate?: string }} options
  */
 export async function publishToFamileo(
   config,
-  { localPath, caption, takenAt = null, layout = "portrait" },
+  {
+    localPath,
+    extraPaths = [],
+    caption,
+    takenAt = null,
+    layout = "portrait",
+    montageTemplate = null,
+  },
 ) {
   if (!caption?.trim()) {
     throw new Error("Caption is required.");
@@ -517,9 +633,23 @@ export async function publishToFamileo(
   if (!fs.existsSync(localPath)) {
     throw new Error(`Photo file not found: ${localPath}`);
   }
+  const montagePaths = [localPath, ...extraPaths];
+  for (const extraPath of extraPaths) {
+    if (!fs.existsSync(extraPath)) {
+      throw new Error(`Photo file not found: ${extraPath}`);
+    }
+  }
+  const template =
+    extraPaths.length > 0
+      ? normalizeMontageTemplate(montageTemplate, montagePaths.length)
+      : null;
+  if (extraPaths.length > 0 && !template) {
+    throw new Error("Montage layout is invalid for this number of photos.");
+  }
 
   const resolvedLayout = normalizeLayout(layout);
   const isFullPage = resolvedLayout === "full_page";
+  const montageLayoutKey = template?.layoutKey ?? null;
 
   return withFamileoContext(config, async ({ request, headers, page }) => {
     let croppedPath = null;
@@ -566,7 +696,9 @@ export async function publishToFamileo(
       }
       publishedAt = publishedAt || new Date().toISOString();
 
-      croppedPath = await cropImageForLayout(page, localPath, resolvedLayout);
+      croppedPath = template
+        ? await composeMontage(page, montagePaths, template)
+        : await cropImageForLayout(page, localPath, resolvedLayout);
       const imageKey = await uploadPostImage(request, headers, croppedPath);
       const results = [];
 
@@ -579,6 +711,7 @@ export async function publishToFamileo(
           imageKey,
           publishedAt,
           isFullPage,
+          montageLayoutKey,
           duplicatePadIds: rest.map((gazette) => gazette.padId),
         });
         for (const gazette of publishable) {
@@ -598,6 +731,7 @@ export async function publishToFamileo(
               imageKey,
               publishedAt,
               isFullPage,
+              montageLayoutKey,
             });
             results.push({
               padId: gazette.padId,

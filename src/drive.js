@@ -6,6 +6,7 @@ import { createWriteStream } from "node:fs";
 import { google } from "googleapis";
 import {
   ensureJpegForPipeline,
+  ensureThumb,
   extractPhotoMetadata,
   fileExtension,
   isDriveImageCandidate,
@@ -194,6 +195,11 @@ export async function importNewDrivePhotos({
         logger.info?.(
           `[drive] Queued for review: ${file.name}${prepared.converted ? " (converted HEIC→JPG)" : ""}`,
         );
+        ensureThumb(prepared.localPath).catch((error) => {
+          logger.warn?.(
+            `[drive] Thumbnail skipped for ${file.name}: ${error.message || error}`,
+          );
+        });
       }
     } catch (error) {
       failed += 1;

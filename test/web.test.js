@@ -21,8 +21,6 @@ async function withServer(t, publishPhoto, getGazetteStatus, options = {}) {
   const app = createWebApp({
     store,
     publishPhoto,
-    username: "family",
-    password: "secret",
     famileoAuthStateFile: options.famileoAuthStateFile ?? authFile,
     getGazetteStatus:
       getGazetteStatus ||
@@ -74,19 +72,13 @@ async function withServer(t, publishPhoto, getGazetteStatus, options = {}) {
   return { store, baseUrl: `http://127.0.0.1:${port}`, authFile, directory };
 }
 
-function authHeaders(extra = {}) {
-  return {
-    authorization: `Basic ${Buffer.from("family:secret").toString("base64")}`,
-    ...extra,
-  };
+function headers(extra = {}) {
+  return { ...extra };
 }
 
-test("protects and renders the review dashboard with gazette status", async (t) => {
+test("renders the review dashboard with gazette status without login", async (t) => {
   const { baseUrl } = await withServer(t, async () => {});
-  const unauthorized = await fetch(baseUrl);
-  assert.equal(unauthorized.status, 401);
-
-  const response = await fetch(baseUrl, { headers: authHeaders() });
+  const response = await fetch(baseUrl);
   const html = await response.text();
   assert.equal(response.status, 200);
   assert.match(html, /Légende/);
@@ -95,6 +87,8 @@ test("protects and renders the review dashboard with gazette status", async (t) 
   assert.match(html, /value="portrait"/);
   assert.match(html, /value="landscape"/);
   assert.match(html, /value="full_page"/);
+  assert.match(html, /value="montage"/);
+  assert.match(html, /disabled/);
   assert.match(html, /Pleine page/);
   assert.match(html, /🇫🇷/);
   assert.match(html, /🇬🇧/);
@@ -103,12 +97,23 @@ test("protects and renders the review dashboard with gazette status", async (t) 
   assert.match(html, /Marie-emmanuelle Miraglio/);
   assert.match(html, /&lt;family&gt;\.jpg/);
   assert.doesNotMatch(html, /<family>/);
+  assert.match(html, /\/photos\/1\/thumb/);
+  assert.match(html, /id="montage-photos"/);
+  assert.doesNotMatch(html, /class="montage-pick"/);
+  assert.doesNotMatch(html, /\/photos\/1\/image"/);
+});
+
+test("serves a dashboard thumbnail for a photo", async (t) => {
+  const { baseUrl } = await withServer(t, async () => {});
+  const missing = await fetch(`${baseUrl}/photos/1/thumb`);
+  assert.equal(missing.status, 200);
+  assert.match(missing.headers.get("content-type") || "", /image\//);
 });
 
 test("switches dashboard language to English via query flag", async (t) => {
   const { baseUrl } = await withServer(t, async () => {});
   const response = await fetch(`${baseUrl}/?lang=en`, {
-    headers: authHeaders(),
+    headers: headers(),
   });
   const html = await response.text();
   assert.equal(response.status, 200);
@@ -148,7 +153,7 @@ test("disables publish when Famileo quota is full", async (t) => {
     }),
   );
 
-  const page = await fetch(baseUrl, { headers: authHeaders() });
+  const page = await fetch(baseUrl, { headers: headers() });
   const html = await page.text();
   assert.match(html, /Gazettes pleines/);
   assert.match(html, /disabled/);
@@ -156,7 +161,7 @@ test("disables publish when Famileo quota is full", async (t) => {
   const response = await fetch(`${baseUrl}/photos/1/publish`, {
     method: "POST",
     redirect: "manual",
-    headers: authHeaders({
+    headers: headers({
       "content-type": "application/x-www-form-urlencoded",
       origin: baseUrl,
     }),
@@ -164,6 +169,76 @@ test("disables publish when Famileo quota is full", async (t) => {
   });
   assert.equal(response.status, 302);
   assert.match(response.headers.get("location") || "", /Quota%20Famileo/);
+});
+
+test("labels a blocked publish as session renewal when Famileo is unauthorized", async (t) => {
+  const { baseUrl } = await withServer(
+    t,
+    async () => {
+      throw new Error("should not publish");
+    },
+    async () => ({
+      ok: false,
+      error: 'Famileo GET /api/user/pad failed (401): {"error":{"code":401}}',
+    }),
+  );
+
+  const page = await fetch(baseUrl, { headers: headers() });
+  const html = await page.text();
+  assert.match(html, /Session à renouveler/);
+  assert.match(html, /data-blocked="true"/);
+  assert.doesNotMatch(html, /Gazettes pleines/);
+});
+
+test("publishes a montage with extra photo ids", async (t) => {
+  const calls = [];
+  const { baseUrl, store } = await withServer(t, async (id, caption, options) => {
+    calls.push({ id, caption, options });
+  });
+  store.addPhoto({
+    driveFileId: "drive-web-2",
+    driveName: "second.jpg",
+    mimeType: "image/jpeg",
+    localPath: "/tmp/second.jpg",
+  });
+
+  const page = await fetch(baseUrl, { headers: headers() });
+  const html = await page.text();
+  assert.match(html, /Ajouter une photo/);
+  assert.match(html, /data-montage-preview/);
+  assert.match(html, /photoMontageTemplateTwoImagesPortrait5050/);
+  assert.doesNotMatch(html, /name="layout" value="montage" disabled/);
+  assert.match(html, /id="montage-photos"/);
+  assert.doesNotMatch(html, /data-montage-extra/);
+
+  const body = new URLSearchParams({
+    caption: "Two together",
+    layout: "montage",
+    extra_ids: "2",
+    montage_template: "photoMontageTemplateTwoImagesPortrait5050",
+  });
+  const response = await fetch(`${baseUrl}/photos/1/publish`, {
+    method: "POST",
+    redirect: "manual",
+    headers: headers({
+      "content-type": "application/x-www-form-urlencoded",
+      origin: baseUrl,
+    }),
+    body,
+  });
+
+  assert.equal(response.status, 302);
+  assert.deepEqual(calls, [
+    {
+      id: 1,
+      caption: "Two together",
+      options: {
+        layout: "portrait",
+        extraIds: [2],
+        montageTemplate: "photoMontageTemplateTwoImagesPortrait5050",
+      },
+    },
+  ]);
 });
 
 test("publishes once through the injected publisher", async (t) => {
@@ -178,7 +253,7 @@ test("publishes once through the injected publisher", async (t) => {
   const response = await fetch(`${baseUrl}/photos/1/publish`, {
     method: "POST",
     redirect: "manual",
-    headers: authHeaders({
+    headers: headers({
       "content-type": "application/x-www-form-urlencoded",
       origin: baseUrl,
     }),
@@ -187,7 +262,15 @@ test("publishes once through the injected publisher", async (t) => {
 
   assert.equal(response.status, 302);
   assert.deepEqual(calls, [
-    { id: 1, caption: "At the seaside", options: { layout: "landscape" } },
+    {
+      id: 1,
+      caption: "At the seaside",
+      options: {
+        layout: "landscape",
+        extraIds: [],
+        montageTemplate: undefined,
+      },
+    },
   ]);
 });
 
@@ -199,7 +282,7 @@ test("publish tolerates Origin null without crashing", async (t) => {
   const response = await fetch(`${baseUrl}/photos/1/publish`, {
     method: "POST",
     redirect: "manual",
-    headers: authHeaders({
+    headers: headers({
       "content-type": "application/x-www-form-urlencoded",
       origin: "null",
       referer: `${baseUrl}/`,
@@ -232,7 +315,7 @@ test("accepts a Famileo session upload from the dashboard", async (t) => {
 
   const bad = await fetch(`${baseUrl}/famileo/session`, {
     method: "POST",
-    headers: authHeaders({
+    headers: headers({
       "content-type": "application/json",
       origin: baseUrl,
     }),
@@ -253,7 +336,7 @@ test("accepts a Famileo session upload from the dashboard", async (t) => {
   };
   const ok = await fetch(`${baseUrl}/famileo/session`, {
     method: "POST",
-    headers: authHeaders({
+    headers: headers({
       "content-type": "application/json",
       origin: baseUrl,
     }),

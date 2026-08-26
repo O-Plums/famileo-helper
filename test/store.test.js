@@ -55,6 +55,41 @@ test("requires a caption and supports skip and retry", (t) => {
   assert.equal(store.getPhoto(1).status, "skipped");
 });
 
+test("claims a montage atomically and rolls back extras", (t) => {
+  const store = createStore(t);
+  store.addPhoto({
+    driveFileId: "drive-a",
+    driveName: "a.jpg",
+    mimeType: "image/jpeg",
+    localPath: "/tmp/a.jpg",
+  });
+  store.addPhoto({
+    driveFileId: "drive-b",
+    driveName: "b.jpg",
+    mimeType: "image/jpeg",
+    localPath: "/tmp/b.jpg",
+  });
+
+  const claimed = store.claimMontage(1, [2], "Two photos");
+  assert.equal(claimed.primary.id, 1);
+  assert.equal(claimed.extras[0].id, 2);
+  assert.equal(claimed.extras[0].caption, "Two photos");
+  assert.equal(store.getPhoto(1).status, "publishing");
+  assert.equal(store.getPhoto(2).status, "publishing");
+});
+
+test("rolls back the primary photo if a montage extra is missing", (t) => {
+  const store = createStore(t);
+  store.addPhoto({
+    driveFileId: "drive-solo",
+    driveName: "solo.jpg",
+    mimeType: "image/jpeg",
+    localPath: "/tmp/solo.jpg",
+  });
+  assert.throws(() => store.claimMontage(1, [99], "Missing extra"), /no longer available/i);
+  assert.equal(store.getPhoto(1).status, "pending");
+});
+
 test("recovers jobs interrupted while publishing", (t) => {
   const store = createStore(t);
   store.addPhoto({
