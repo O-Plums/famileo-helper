@@ -44,6 +44,7 @@ test("lists every page and keeps images including mislabeled HEIC", async () => 
     ["1", "4", "3"],
   );
   assert.equal(calls.length, 2);
+  assert.match(calls[0].fields, /imageMediaMetadata\(time\)/);
 });
 
 test("detects Apple HEIC by extension and mime", () => {
@@ -61,11 +62,34 @@ test("detects Apple HEIC by extension and mime", () => {
 
 test("importNewDrivePhotos reports poll stats", async () => {
   const store = {
-    hasDriveFile(id) {
-      return id === "known";
+    getPhotoByDriveFileId(id) {
+      if (id !== "known") {
+        return null;
+      }
+      return {
+        id: 1,
+        drive_file_id: "known",
+        drive_name: "old.jpg",
+        local_path: process.execPath,
+      };
+    },
+    findPhotosByDriveName() {
+      return [];
+    },
+    replacePhotoFile() {
+      return 0;
+    },
+    removePhoto() {
+      return 0;
     },
     addPhoto() {
       return true;
+    },
+    listPhotos() {
+      return [];
+    },
+    fillCaptureMetadata() {
+      return 0;
     },
   };
   const drive = {

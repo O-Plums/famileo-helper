@@ -35,6 +35,55 @@ export function isHeicLike({ name = "", mimeType = "" } = {}) {
   return HEIC_EXTENSIONS.has(ext) || HEIC_MIME_TYPES.has(mime);
 }
 
+const HEIC_FTYP_BRANDS = /^(hei[cfmsvx]|hev[cx]|mif1|msf1)/i;
+
+/**
+ * Drive often transcodes HEIC to JPEG on download but keeps the .HEIC name.
+ * Trust the file header, not the filename.
+ */
+export function sniffImageKind(buffer) {
+  if (!buffer || buffer.length < 12) {
+    return "unknown";
+  }
+  if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
+    return "jpeg";
+  }
+  if (buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47) {
+    return "png";
+  }
+  if (buffer.toString("ascii", 0, 3) === "GIF") {
+    return "gif";
+  }
+  if (
+    buffer.toString("ascii", 0, 4) === "RIFF" &&
+    buffer.toString("ascii", 8, 12) === "WEBP"
+  ) {
+    return "webp";
+  }
+  if (
+    buffer.toString("ascii", 4, 8) === "ftyp" &&
+    HEIC_FTYP_BRANDS.test(buffer.toString("ascii", 8, 12))
+  ) {
+    return "heic";
+  }
+  return "unknown";
+}
+
+const MIME_BY_KIND = {
+  jpeg: "image/jpeg",
+  png: "image/png",
+  gif: "image/gif",
+  webp: "image/webp",
+  heic: "image/heic",
+};
+
+const EXT_BY_KIND = {
+  jpeg: ".jpg",
+  png: ".png",
+  gif: ".gif",
+  webp: ".webp",
+};
+
 export function isDriveImageCandidate(file) {
   const mime = (file.mimeType ?? "").toLowerCase();
   if (mime.startsWith("image/")) {
@@ -58,6 +107,55 @@ function formatGpsLabel(latitude, longitude) {
   return `${Math.abs(latitude).toFixed(5)}°${latRef}, ${Math.abs(longitude).toFixed(5)}°${lonRef}`;
 }
 
+export function dateFromFileName(name = "") {
+  const withTime = String(name).match(
+    /(?:^|[^\d])((?:19|20)\d{2})(\d{2})(\d{2})[_T-](\d{2})(\d{2})(\d{2})/,
+  );
+  if (withTime) {
+    const date = new Date(
+      `${withTime[1]}-${withTime[2]}-${withTime[3]}T${withTime[4]}:${withTime[5]}:${withTime[6]}Z`,
+    );
+    return Number.isNaN(date.getTime()) ? null : date.toISOString();
+  }
+  const dayOnly = String(name).match(
+    /(?:^|[^\d])((?:19|20)\d{2})(\d{2})(\d{2})(?:[^\d]|$)/,
+  );
+  if (!dayOnly) {
+    return null;
+  }
+  const date = new Date(`${dayOnly[1]}-${dayOnly[2]}-${dayOnly[3]}T12:00:00Z`);
+  return Number.isNaN(date.getTime()) ? null : date.toISOString();
+}
+
+export function parseDriveImageTime(value) {
+  if (!value) {
+    return null;
+  }
+  const match = String(value)
+    .trim()
+    .match(/^(\d{4}):(\d{2}):(\d{2})[ T](\d{2}):(\d{2}):(\d{2})/);
+  if (!match) {
+    return null;
+  }
+  const date = new Date(
+    `${match[1]}-${match[2]}-${match[3]}T${match[4]}:${match[5]}:${match[6]}Z`,
+  );
+  return Number.isNaN(date.getTime()) ? null : date.toISOString();
+}
+
+export function resolveTakenAt({
+  exifTakenAt = null,
+  driveName = "",
+  driveImageTime = null,
+} = {}) {
+  return (
+    exifTakenAt ||
+    parseDriveImageTime(driveImageTime) ||
+    dateFromFileName(driveName) ||
+    null
+  );
+}
+
 /**
  * Read capture date/time (+ optional GPS) from the original image bytes.
  * Must run before HEIC→JPEG conversion, which drops EXIF.
@@ -73,7 +171,6 @@ export async function extractPhotoMetadata(filePath) {
         "latitude",
         "longitude",
       ],
-      translateKeys: false,
       reviveValues: true,
     });
 
@@ -122,14 +219,31 @@ export async function ensureJpegForPipeline(localPath, { name, mimeType } = {}, 
     };
   }
 
+  const inputBuffer = await fsp.readFile(localPath);
+  const kind = sniffImageKind(inputBuffer);
+  if (kind !== "heic" && kind !== "unknown") {
+    const ext = EXT_BY_KIND[kind] ?? ".jpg";
+    const rasterPath = localPath.replace(/\.(heic|heif)$/i, "") + ext;
+    if (rasterPath !== localPath) {
+      await fsp.rename(localPath, rasterPath);
+    }
+    logger.info?.(
+      `[drive] ${path.basename(localPath)} is already ${kind.toUpperCase()}, skipping HEIC conversion`,
+    );
+    return {
+      localPath: rasterPath,
+      mimeType: MIME_BY_KIND[kind] ?? "image/jpeg",
+      converted: false,
+    };
+  }
+
   const jpegPath = localPath.replace(/\.(heic|heif)$/i, "") + ".jpg";
   logger.info?.(`[drive] Converting HEIC → JPEG: ${path.basename(localPath)}`);
 
-  const inputBuffer = await fsp.readFile(localPath);
   const outputBuffer = await convert({
     buffer: inputBuffer,
     format: "JPEG",
-    quality: 0.92,
+    quality: 1,
   });
 
   await fsp.writeFile(jpegPath, Buffer.from(outputBuffer), { mode: 0o600 });
@@ -215,6 +329,32 @@ export async function warmThumbs(photos = [], logger = console) {
     }
   }
   return ready;
+}
+
+export async function backfillMissingCaptureDates(photos = [], fill, logger = console) {
+  let updated = 0;
+  for (const photo of photos) {
+    if (photo.taken_at || !photo.local_path) {
+      continue;
+    }
+    const meta = await extractPhotoMetadata(photo.local_path);
+    const takenAt = resolveTakenAt({
+      exifTakenAt: meta.takenAt,
+      driveName: photo.drive_name,
+    });
+    if (!takenAt && !meta.locationLabel) {
+      continue;
+    }
+    fill(photo.id, {
+      takenAt,
+      locationLabel: meta.locationLabel,
+    });
+    updated += 1;
+  }
+  if (updated) {
+    logger.info?.(`[dates] Backfilled ${updated} photo date(s)`);
+  }
+  return updated;
 }
 
 function guessMimeFromPath(filePath) {

@@ -1,7 +1,12 @@
 import fs from "node:fs";
 import path from "node:path";
 import express from "express";
-import { normalizeLayout, saveFamileoAuthState } from "./famileo.js";
+import {
+  gazettePublishWindow,
+  isInGazetteWindow,
+  normalizeLayout,
+  saveFamileoAuthState,
+} from "./famileo.js";
 import { localeFor, normalizeLang, statusLabels, t } from "./i18n.js";
 import { ensureThumb } from "./images.js";
 import {
@@ -147,6 +152,37 @@ function formatDate(value, lang) {
   }).format(date);
 }
 
+function toDatetimeLocalValue(value) {
+  if (!value) {
+    return "";
+  }
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    return "";
+  }
+  const pad = (number) => String(number).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function fromDatetimeLocalValue(value) {
+  if (!value) {
+    return null;
+  }
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date.toISOString();
+}
+
+function clampDateToWindow(value, window) {
+  const date = value ? new Date(value) : window.max;
+  if (Number.isNaN(date.getTime()) || date < window.min) {
+    return window.min;
+  }
+  if (date > window.max) {
+    return window.max;
+  }
+  return date;
+}
+
 function formatDateTime(value, lang) {
   if (!value) {
     return null;
@@ -175,6 +211,22 @@ function daysUntil(value) {
   const now = new Date();
   const diff = target.getTime() - now.getTime();
   return Math.ceil(diff / (1000 * 60 * 60 * 24));
+}
+
+function driveRefreshMessage(result, lang) {
+  const imported = result?.imported ?? 0;
+  const failed = result?.failed ?? 0;
+  const importedLabel =
+    imported === 1
+      ? t(lang, "driveRefreshOne")
+      : imported > 1
+        ? t(lang, "driveRefreshMany", { n: imported })
+        : t(lang, "driveRefreshNone");
+  if (failed <= 0) {
+    return importedLabel;
+  }
+  const fails = t(lang, "driveRefreshFails", { n: failed });
+  return imported > 0 ? `${importedLabel} ${fails}` : fails;
 }
 
 function shortPadNames(gazettes = []) {
@@ -405,7 +457,7 @@ function montagePanel(lang, { canMontage = false } = {}) {
     </div>`;
 }
 
-function photoMarkup(photo, { canPublish, blockKey, lang, canMontage = false }) {
+function photoMarkup(photo, { canPublish, blockKey, lang, canMontage = false, dateWindow = null }) {
   const labels = statusLabels(lang);
   const editable = photo.status === "pending" || photo.status === "failed";
   const status = labels[photo.status] ?? photo.status;
@@ -421,7 +473,7 @@ function photoMarkup(photo, { canPublish, blockKey, lang, canMontage = false }) 
       <div class="story__body">
         <p class="filename" title="${escapeHtml(photo.drive_name)}">${escapeHtml(photo.drive_name)}</p>
         ${
-          photo.taken_at || photo.location_label
+          !editable && (photo.taken_at || photo.location_label)
             ? `<p class="photo-meta">
                 ${photo.taken_at ? `<span>${escapeHtml(formatDateTime(photo.taken_at, lang))}</span>` : ""}
                 ${photo.location_label ? `<span>${escapeHtml(photo.location_label)}</span>` : ""}
@@ -431,6 +483,23 @@ function photoMarkup(photo, { canPublish, blockKey, lang, canMontage = false }) 
         ${
           editable
             ? `<form action="/photos/${photo.id}/publish" method="post" class="story-form" data-caption-form>
+                <label class="photo-date">
+                  <span>${escapeHtml(t(lang, "dateLabel"))}</span>
+                  <input type="datetime-local" name="taken_at"
+                    value="${escapeHtml(toDatetimeLocalValue(dateWindow ? clampDateToWindow(photo.taken_at, dateWindow) : photo.taken_at))}"
+                    ${dateWindow ? `min="${escapeHtml(toDatetimeLocalValue(dateWindow.min))}" max="${escapeHtml(toDatetimeLocalValue(dateWindow.max))}"` : ""}
+                    data-photo-date data-date-url="/photos/${photo.id}/date">
+                  ${
+                    dateWindow
+                      ? `<span class="photo-date__hint">${escapeHtml(t(lang, "dateWindowHint"))}</span>`
+                      : ""
+                  }
+                </label>
+                ${
+                  photo.location_label
+                    ? `<p class="photo-meta"><span>${escapeHtml(photo.location_label)}</span></p>`
+                    : ""
+                }
                 <label class="visually-hidden" for="caption-${photo.id}">${escapeHtml(t(lang, "captionLabel"))}</label>
                 <textarea id="caption-${photo.id}" name="caption" maxlength="1000"
                   placeholder="${escapeHtml(t(lang, "captionPlaceholder"))}" required
@@ -564,6 +633,10 @@ function renderPage(photos, selectedStatus, message, gazetteStatus, lang, liveRe
     : (gazetteStatus.publishableCount ?? 0) === 0
       ? "publishBlocked"
       : null;
+  const dateWindow = gazettePublishWindow({
+    lastGazetteAt: gazetteStatus?.lastGazetteAt,
+    nextGazetteAt: gazetteStatus?.nextGazetteAt,
+  });
   const pendingCount = counts.pending;
   const tabs = Object.entries(labels)
     .map(
@@ -608,7 +681,15 @@ function renderPage(photos, selectedStatus, message, gazetteStatus, lang, liveRe
       <div class="page">
         <header class="topbar">
           <h1>${escapeHtml(t(lang, "brandTitle"))}</h1>
-          <p class="queue-count" aria-live="polite">${escapeHtml(queueLabel)}</p>
+          <form class="queue-tools" action="/drive/refresh" method="post" data-busy-submit>
+            <input type="hidden" name="status" value="${escapeHtml(selectedStatus || "pending")}">
+            <input type="hidden" name="lang" value="${escapeHtml(lang)}">
+            <p class="queue-count" aria-live="polite">${escapeHtml(queueLabel)}</p>
+            <button class="button button--quiet queue-refresh" type="submit"
+              aria-label="${escapeHtml(t(lang, "driveRefreshAria"))}">
+              ${escapeHtml(t(lang, "driveRefreshButton"))}
+            </button>
+          </form>
         </header>
 
         ${gazettePanel(gazetteStatus, lang)}
@@ -625,6 +706,7 @@ function renderPage(photos, selectedStatus, message, gazetteStatus, lang, liveRe
                         canPublish,
                         blockKey,
                         lang,
+                        dateWindow,
                         canMontage: montageReady.some((entry) => entry.id !== photo.id),
                       }),
                     )
@@ -662,6 +744,7 @@ export function createWebApp({
   publicDirectory = path.resolve(process.cwd(), "public"),
   defaultLang = "fr",
   liveReload = false,
+  syncDrive = null,
 }) {
   const resolvedDefault = normalizeLang(defaultLang, "fr");
   const app = express();
@@ -720,6 +803,25 @@ export function createWebApp({
     response.json(await getGazetteStatus({ force: true }));
   });
 
+  app.post("/drive/refresh", async (request, response) => {
+    const lang = resolveLang(request, resolvedDefault);
+    const statusKey = STATUS_KEYS.includes(request.body?.status)
+      ? request.body.status
+      : "pending";
+    const go = (message) =>
+      response.redirect(
+        `/?status=${encodeURIComponent(statusKey)}&lang=${encodeURIComponent(lang)}&message=${encodeURIComponent(message)}`,
+      );
+    if (!syncDrive) {
+      return go(t(lang, "driveRefreshUnavailable"));
+    }
+    try {
+      return go(driveRefreshMessage(await syncDrive(), lang));
+    } catch (error) {
+      return go(error.message || t(lang, "driveRefreshUnavailable"));
+    }
+  });
+
   app.post("/famileo/session", async (request, response) => {
     const lang = resolveLang(request, resolvedDefault);
     if (!famileoAuthStateFile) {
@@ -748,7 +850,11 @@ export function createWebApp({
   });
 
   function sendPhoto(response, filePath, mimeType, maxAgeSeconds = 86_400) {
-    return response.type(mimeType).sendFile(path.resolve(filePath), {
+    const resolved = path.resolve(filePath);
+    if (!fs.existsSync(resolved)) {
+      return response.status(404).end();
+    }
+    return response.type(mimeType).sendFile(resolved, {
       maxAge: maxAgeSeconds * 1000,
       lastModified: true,
     });
@@ -807,6 +913,17 @@ export function createWebApp({
           ? "full_page"
           : "portrait"
         : normalizeLayout(request.body.layout, "portrait");
+      const takenAt = fromDatetimeLocalValue(request.body.taken_at);
+      if (takenAt) {
+        const window = gazettePublishWindow({
+          lastGazetteAt: gazetteStatus?.lastGazetteAt,
+          nextGazetteAt: gazetteStatus?.nextGazetteAt,
+        });
+        if (!isInGazetteWindow(takenAt, window)) {
+          throw new Error(t(lang, "dateOutside"));
+        }
+        store.setTakenAt(id, takenAt);
+      }
       const result = await publishPhoto(id, request.body.caption ?? "", {
         layout,
         extraIds,
@@ -822,6 +939,37 @@ export function createWebApp({
         `/?status=failed&message=${encodeURIComponent(error.message)}`,
       );
     }
+  });
+
+  app.post("/photos/:id/date", async (request, response) => {
+    const lang = resolveLang(request, resolvedDefault);
+    const statusKey = STATUS_KEYS.includes(request.body?.status)
+      ? request.body.status
+      : "pending";
+    const go = (message) =>
+      response.redirect(
+        `/?status=${encodeURIComponent(statusKey)}&lang=${encodeURIComponent(lang)}&message=${encodeURIComponent(message)}`,
+      );
+    const takenAt = fromDatetimeLocalValue(request.body?.taken_at);
+    const wantsJson = (request.get("accept") || "").includes("application/json");
+    const reject = (message, status = 400) =>
+      wantsJson ? response.status(status).json({ ok: false, error: message }) : go(message);
+    if (!takenAt) {
+      return reject(t(lang, "dateInvalid"));
+    }
+    const gazetteStatus = await getGazetteStatus();
+    const window = gazettePublishWindow({
+      lastGazetteAt: gazetteStatus?.lastGazetteAt,
+      nextGazetteAt: gazetteStatus?.nextGazetteAt,
+    });
+    if (!isInGazetteWindow(takenAt, window)) {
+      return reject(t(lang, "dateOutside"));
+    }
+    const changed = store.setTakenAt(Number(request.params.id), takenAt) > 0;
+    const message = changed ? t(lang, "dateSaved") : t(lang, "dateFailed");
+    return wantsJson
+      ? response.status(changed ? 200 : 400).json({ ok: changed, message })
+      : go(message);
   });
 
   app.post("/photos/:id/skip", (request, response) => {

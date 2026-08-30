@@ -6,26 +6,127 @@ import { CANVAS, getMontagePlan, normalizeMontageTemplate } from "./montage.js";
 const BASE_URL = "https://www.famileo.com";
 const PRESIGN_TYPE = "post.image";
 
-/** Famileo crop targets from their web editor (portrait 918×1322, landscape 1751×926). */
+/** Famileo crop ratios from their web editor. Export at photo resolution, not the 918px preview. */
+const PRINT_MAX_EDGE = 4000;
+const JPEG_EXPORT_QUALITY = 1;
+const MONTAGE_SCALE = 3;
+
 const LAYOUT_TARGETS = {
   portrait: {
     aspect: CANVAS.portrait.width / CANVAS.portrait.height,
-    maxWidth: CANVAS.portrait.width,
-    maxHeight: CANVAS.portrait.height,
   },
   full_page: {
     aspect: CANVAS.portrait.width / CANVAS.portrait.height,
-    maxWidth: CANVAS.portrait.width,
-    maxHeight: CANVAS.portrait.height,
   },
   landscape: {
     aspect: CANVAS.landscape.width / CANVAS.landscape.height,
-    maxWidth: CANVAS.landscape.width,
-    maxHeight: CANVAS.landscape.height,
   },
 };
 
 export const LAYOUT_OPTIONS = ["portrait", "landscape", "full_page"];
+
+function parseDate(value) {
+  if (!value) {
+    return null;
+  }
+  const date = value instanceof Date ? value : new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
+export function gazettePublishWindow({
+  lastGazetteAt = null,
+  nextGazetteAt = null,
+  now = new Date(),
+} = {}) {
+  const nowDate = parseDate(now) || new Date();
+  const last = parseDate(lastGazetteAt);
+  const next = parseDate(nextGazetteAt);
+  return {
+    min: last
+      ? new Date(last.getTime() + 60_000)
+      : new Date(nowDate.getFullYear(), nowDate.getMonth(), 1, 0, 0, 1),
+    max: next && next < nowDate ? next : nowDate,
+  };
+}
+
+export function isInGazetteWindow(takenAt, window) {
+  const date = parseDate(takenAt);
+  return Boolean(date && window && date >= window.min && date <= window.max);
+}
+
+/**
+ * Famileo only accepts dates after the last send and not in the future.
+ * Older photos keep their day and hour in the current month
+ * (14 juillet → 14 août). Days before the last send slide after it
+ * (1 août → 11 août) so they stay distinct.
+ */
+export function clampPublishedAtToGazette(
+  takenAt,
+  { lastGazetteAt = null, nextGazetteAt = null, now = new Date() } = {},
+) {
+  const { min: earliest, max: latest } = gazettePublishWindow({
+    lastGazetteAt,
+    nextGazetteAt,
+    now,
+  });
+  let date = parseDate(takenAt);
+
+  if (!date) {
+    return latest.toISOString();
+  }
+
+  if (
+    date.getUTCFullYear() !== latest.getUTCFullYear() ||
+    date.getUTCMonth() !== latest.getUTCMonth()
+  ) {
+    if (date < latest) {
+      const shifted = new Date(
+        Date.UTC(
+          latest.getUTCFullYear(),
+          latest.getUTCMonth(),
+          date.getUTCDate(),
+          date.getUTCHours(),
+          date.getUTCMinutes(),
+          date.getUTCSeconds(),
+          date.getUTCMilliseconds(),
+        ),
+      );
+      date =
+        shifted.getUTCMonth() !== latest.getUTCMonth() || shifted > latest
+          ? latest
+          : shifted;
+    } else {
+      date = latest;
+    }
+  }
+
+  if (date > latest) {
+    date = latest;
+  }
+
+  if (date < earliest) {
+    const slid = new Date(
+      Date.UTC(
+        earliest.getUTCFullYear(),
+        earliest.getUTCMonth(),
+        earliest.getUTCDate() + date.getUTCDate(),
+        date.getUTCHours(),
+        date.getUTCMinutes(),
+        date.getUTCSeconds(),
+        date.getUTCMilliseconds(),
+      ),
+    );
+    if (slid.getUTCMonth() !== latest.getUTCMonth() || slid > latest) {
+      date = latest;
+    } else if (slid < earliest) {
+      date = earliest;
+    } else {
+      date = slid;
+    }
+  }
+
+  return date.toISOString();
+}
 
 export function normalizeLayout(value, fallback = "portrait") {
   const layout = String(value ?? "")
@@ -445,7 +546,7 @@ async function cropImageForLayout(page, localPath, layout) {
   const dataUrl = `data:${mimeType};base64,${fs.readFileSync(localPath).toString("base64")}`;
 
   const jpegBytes = await page.evaluate(
-    async ({ dataUrl: src, aspect, maxWidth, maxHeight }) => {
+    async ({ dataUrl: src, aspect, maxEdge, quality }) => {
       const image = new Image();
       await new Promise((resolve, reject) => {
         image.onload = resolve;
@@ -477,8 +578,9 @@ async function cropImageForLayout(page, localPath, layout) {
 
       let outWidth = Math.round(cropWidth);
       let outHeight = Math.round(cropHeight);
-      if (outWidth > maxWidth || outHeight > maxHeight) {
-        const scale = Math.min(maxWidth / outWidth, maxHeight / outHeight);
+      const longEdge = Math.max(outWidth, outHeight);
+      if (longEdge > maxEdge) {
+        const scale = maxEdge / longEdge;
         outWidth = Math.max(1, Math.round(outWidth * scale));
         outHeight = Math.max(1, Math.round(outHeight * scale));
       }
@@ -487,6 +589,8 @@ async function cropImageForLayout(page, localPath, layout) {
       canvas.width = outWidth;
       canvas.height = outHeight;
       const context = canvas.getContext("2d");
+      context.imageSmoothingEnabled = true;
+      context.imageSmoothingQuality = "high";
       context.drawImage(
         image,
         sx,
@@ -503,7 +607,7 @@ async function cropImageForLayout(page, localPath, layout) {
         canvas.toBlob(
           (value) => (value ? resolve(value) : reject(new Error("Crop export failed"))),
           "image/jpeg",
-          0.95,
+          quality,
         );
       });
       return Array.from(new Uint8Array(await blob.arrayBuffer()));
@@ -511,8 +615,8 @@ async function cropImageForLayout(page, localPath, layout) {
     {
       dataUrl,
       aspect: target.aspect,
-      maxWidth: target.maxWidth,
-      maxHeight: target.maxHeight,
+      maxEdge: PRINT_MAX_EDGE,
+      quality: JPEG_EXPORT_QUALITY,
     },
   );
 
@@ -534,11 +638,30 @@ function imagePayload(localPath) {
   };
 }
 
+function scaleMontagePlan(plan, scale) {
+  if (scale === 1) {
+    return plan;
+  }
+  return {
+    ...plan,
+    width: Math.round(plan.width * scale),
+    height: Math.round(plan.height * scale),
+    gap: Math.max(1, Math.round(plan.gap * scale)),
+    slots: plan.slots.map((slot) => ({
+      ...slot,
+      left: Math.round(slot.left * scale),
+      top: Math.round(slot.top * scale),
+      width: Math.round(slot.width * scale),
+      height: Math.round(slot.height * scale),
+    })),
+  };
+}
+
 async function composeMontage(page, localPaths, template) {
-  const plan = getMontagePlan(template);
+  const plan = scaleMontagePlan(getMontagePlan(template), MONTAGE_SCALE);
   const images = localPaths.map((localPath) => imagePayload(localPath));
   const jpegBytes = await page.evaluate(
-    async ({ images: sources, plan: layout }) => {
+    async ({ images: sources, plan: layout, quality }) => {
       async function loadImage(src) {
         const image = new Image();
         await new Promise((resolve, reject) => {
@@ -578,6 +701,8 @@ async function composeMontage(page, localPaths, template) {
       canvas.width = layout.width;
       canvas.height = layout.height;
       const context = canvas.getContext("2d");
+      context.imageSmoothingEnabled = true;
+      context.imageSmoothingQuality = "high";
       context.fillStyle = "#ffffff";
       context.fillRect(0, 0, layout.width, layout.height);
 
@@ -594,12 +719,12 @@ async function composeMontage(page, localPaths, template) {
         canvas.toBlob(
           (value) => (value ? resolve(value) : reject(new Error("Montage export failed"))),
           "image/jpeg",
-          0.95,
+          quality,
         );
       });
       return Array.from(new Uint8Array(await blob.arrayBuffer()));
     },
-    { images, plan },
+    { images, plan, quality: JPEG_EXPORT_QUALITY },
   );
 
   const outPath = path.join(
@@ -687,14 +812,26 @@ export async function publishToFamileo(
         );
       }
 
-      // Prefer EXIF capture time so Famileo shows the real photo date/hour.
+      // Prefer EXIF time of day, but stay inside the current gazette window.
       let publishedAt = takenAt;
       if (!publishedAt) {
         const { extractPhotoMetadata } = await import("./images.js");
         const metadata = await extractPhotoMetadata(localPath);
         publishedAt = metadata.takenAt;
       }
-      publishedAt = publishedAt || new Date().toISOString();
+      publishedAt = clampPublishedAtToGazette(publishedAt, {
+        lastGazetteAt:
+          publishable
+            .map((gazette) => gazette.lastGazetteAt)
+            .filter(Boolean)
+            .sort()
+            .at(-1) ?? null,
+        nextGazetteAt:
+          publishable
+            .map((gazette) => gazette.nextGazetteAt)
+            .filter(Boolean)
+            .sort()[0] ?? null,
+      });
 
       croppedPath = template
         ? await composeMontage(page, montagePaths, template)

@@ -2,7 +2,6 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
-import { createWriteStream } from "node:fs";
 import { google } from "googleapis";
 import {
   ensureJpegForPipeline,
@@ -10,6 +9,8 @@ import {
   extractPhotoMetadata,
   fileExtension,
   isDriveImageCandidate,
+  resolveTakenAt,
+  thumbPathFor,
 } from "./images.js";
 
 const EXTENSIONS_BY_MIME = new Map([
@@ -96,7 +97,7 @@ export async function listFolderImages(drive, folderId) {
       pageToken,
       orderBy: "createdTime",
       fields:
-        "nextPageToken, files(id,name,mimeType,createdTime,modifiedTime,size)",
+        "nextPageToken, files(id,name,mimeType,createdTime,modifiedTime,size,imageMediaMetadata(time))",
       supportsAllDrives: true,
       includeItemsFromAllDrives: true,
     });
@@ -107,12 +108,94 @@ export async function listFolderImages(drive, folderId) {
   return files;
 }
 
+function uniqueCaptureTime(times = []) {
+  const unique = [...new Set(times.filter(Boolean))];
+  return unique.length === 1 ? unique[0] : null;
+}
+
+function applyDriveCaptureDates(files, store) {
+  const timesById = new Map();
+  const timesByName = new Map();
+  for (const file of files) {
+    const takenAt = resolveTakenAt({
+      driveName: file.name,
+      driveImageTime: file.imageMediaMetadata?.time,
+    });
+    if (!takenAt) {
+      continue;
+    }
+    if (file.id) {
+      timesById.set(file.id, takenAt);
+    }
+    if (file.name) {
+      const list = timesByName.get(file.name) ?? [];
+      list.push(takenAt);
+      timesByName.set(file.name, list);
+    }
+  }
+  for (const photo of store.listPhotos()) {
+    if (photo.taken_at) {
+      continue;
+    }
+    const takenAt =
+      timesById.get(photo.drive_file_id) ||
+      uniqueCaptureTime(timesByName.get(photo.drive_name));
+    if (takenAt) {
+      store.fillCaptureMetadata(photo.id, { takenAt });
+    }
+  }
+}
+
 function safeExtension(file) {
+  const fromMime = EXTENSIONS_BY_MIME.get((file.mimeType ?? "").toLowerCase());
+  if (fromMime) {
+    return fromMime;
+  }
   const original = fileExtension(file.name ?? "");
   if (/^\.[a-z0-9]{1,5}$/.test(original)) {
     return original;
   }
-  return EXTENSIONS_BY_MIME.get(file.mimeType) ?? ".image";
+  return ".image";
+}
+
+async function removeLocalPhoto(localPath) {
+  if (!localPath) {
+    return;
+  }
+  await fsp.rm(localPath, { force: true });
+  await fsp.rm(thumbPathFor(localPath), { force: true });
+}
+
+function collapseDuplicateNames(store, liveIds, logger) {
+  const seen = new Set();
+  for (const photo of store.listPhotos()) {
+    if (seen.has(photo.drive_name)) {
+      continue;
+    }
+    seen.add(photo.drive_name);
+    const group = store.findPhotosByDriveName(photo.drive_name);
+    if (group.length < 2) {
+      continue;
+    }
+    const ranked = [...group].sort((left, right) => {
+      const score = (item) =>
+        (liveIds.has(item.drive_file_id) ? 4 : 0) +
+        (item.local_path && fs.existsSync(item.local_path) ? 2 : 0) +
+        Number(item.id) / 1e9;
+      return score(right) - score(left);
+    });
+    const keep = ranked[0];
+    for (const extra of ranked.slice(1)) {
+      if (extra.local_path && extra.local_path !== keep.local_path) {
+        fs.rmSync(extra.local_path, { force: true });
+        fs.rmSync(thumbPathFor(extra.local_path), { force: true });
+      }
+      store.removePhoto(extra.id);
+      logger.info?.(
+        `[drive] Removed duplicate ${extra.drive_name} (#${extra.id})`,
+      );
+    }
+  }
 }
 
 async function downloadFile(drive, file, inboxDir) {
@@ -127,7 +210,7 @@ async function downloadFile(drive, file, inboxDir) {
   try {
     await pipeline(
       response.data,
-      createWriteStream(temporaryPath, { mode: 0o600 }),
+      fs.createWriteStream(temporaryPath, { mode: 0o600 }),
     );
     await fsp.rename(temporaryPath, finalPath);
     return finalPath;
@@ -151,11 +234,23 @@ export async function importNewDrivePhotos({
   let failed = 0;
   let converted = 0;
 
+  applyDriveCaptureDates(files, store);
+  const liveIds = new Set(files.map((file) => file.id).filter(Boolean));
+  collapseDuplicateNames(store, liveIds, logger);
+
   for (const file of files) {
-    if (!file.id || store.hasDriveFile(file.id)) {
+    if (!file.id) {
       skipped += 1;
       continue;
     }
+    const existing = store.getPhotoByDriveFileId(file.id);
+    if (existing?.local_path && fs.existsSync(existing.local_path)) {
+      skipped += 1;
+      continue;
+    }
+    const sameName = store
+      .findPhotosByDriveName(file.name ?? "")
+      .find((photo) => photo.drive_file_id !== file.id);
 
     let localPath;
     try {
@@ -179,16 +274,39 @@ export async function importNewDrivePhotos({
         converted += 1;
       }
 
-      const inserted = store.addPhoto({
+      const record = {
         driveFileId: file.id,
         driveName: file.name ?? file.id,
         mimeType: prepared.mimeType,
         localPath: prepared.localPath,
-        takenAt: metadata.takenAt,
+        takenAt: resolveTakenAt({
+          exifTakenAt: metadata.takenAt,
+          driveName: file.name,
+          driveImageTime: file.imageMediaMetadata?.time,
+        }),
         locationLabel: metadata.locationLabel,
-      });
-      if (!inserted) {
+      };
+
+      let queued = false;
+      if (existing) {
+        if (existing.local_path && existing.local_path !== prepared.localPath) {
+          await removeLocalPhoto(existing.local_path);
+        }
+        queued = store.replacePhotoFile(existing.id, record) > 0;
+      } else if (sameName) {
+        if (sameName.local_path && sameName.local_path !== prepared.localPath) {
+          await removeLocalPhoto(sameName.local_path);
+        }
+        queued = store.replacePhotoFile(sameName.id, record) > 0;
+      }
+      if (!queued) {
+        queued = store.addPhoto(record);
+      }
+      if (!queued) {
         await fsp.rm(prepared.localPath, { force: true });
+      }
+
+      if (!queued) {
         skipped += 1;
       } else {
         imported += 1;

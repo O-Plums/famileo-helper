@@ -90,6 +90,76 @@ test("rolls back the primary photo if a montage extra is missing", (t) => {
   assert.equal(store.getPhoto(1).status, "pending");
 });
 
+test("lists photos from oldest capture date to newest", (t) => {
+  const store = createStore(t);
+  store.addPhoto({
+    driveFileId: "new",
+    driveName: "new.jpg",
+    mimeType: "image/jpeg",
+    localPath: "/tmp/new.jpg",
+    takenAt: "2026-08-20T10:00:00.000Z",
+  });
+  store.addPhoto({
+    driveFileId: "old",
+    driveName: "old.jpg",
+    mimeType: "image/jpeg",
+    localPath: "/tmp/old.jpg",
+    takenAt: "2026-06-01T08:00:00.000Z",
+  });
+  store.addPhoto({
+    driveFileId: "mid",
+    driveName: "mid.jpg",
+    mimeType: "image/jpeg",
+    localPath: "/tmp/mid.jpg",
+    takenAt: "2026-07-15T12:00:00.000Z",
+  });
+  store.addPhoto({
+    driveFileId: "undated",
+    driveName: "undated.jpg",
+    mimeType: "image/jpeg",
+    localPath: "/tmp/undated.jpg",
+  });
+
+  assert.deepEqual(
+    store.listPhotos().map((photo) => photo.drive_name),
+    ["old.jpg", "mid.jpg", "new.jpg", "undated.jpg"],
+  );
+});
+
+test("fills a missing capture date without overwriting an existing one", (t) => {
+  const store = createStore(t);
+  store.addPhoto({
+    driveFileId: "dated",
+    driveName: "dated.jpg",
+    mimeType: "image/jpeg",
+    localPath: "/tmp/dated.jpg",
+    takenAt: "2024-01-01T00:00:00.000Z",
+  });
+  store.addPhoto({
+    driveFileId: "blank",
+    driveName: "blank.jpg",
+    mimeType: "image/jpeg",
+    localPath: "/tmp/blank.jpg",
+  });
+  store.fillCaptureMetadata(1, { takenAt: "2020-01-01T00:00:00.000Z" });
+  store.fillCaptureMetadata(2, { takenAt: "2025-06-01T00:00:00.000Z" });
+  assert.equal(store.getPhoto(1).taken_at, "2024-01-01T00:00:00.000Z");
+  assert.equal(store.getPhoto(2).taken_at, "2025-06-01T00:00:00.000Z");
+});
+
+test("overwrites a capture date from the dashboard picker", (t) => {
+  const store = createStore(t);
+  store.addPhoto({
+    driveFileId: "pick",
+    driveName: "pick.jpg",
+    mimeType: "image/jpeg",
+    localPath: "/tmp/pick.jpg",
+    takenAt: "2026-08-01T19:41:19.000Z",
+  });
+  assert.equal(store.setTakenAt(1, "2026-08-15T10:00:00.000Z"), 1);
+  assert.equal(store.getPhoto(1).taken_at, "2026-08-15T10:00:00.000Z");
+});
+
 test("recovers jobs interrupted while publishing", (t) => {
   const store = createStore(t);
   store.addPhoto({

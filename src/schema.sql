@@ -19,5 +19,5 @@ CREATE TABLE IF NOT EXISTS photos (
   last_error TEXT
 );
 
-CREATE INDEX IF NOT EXISTS photos_status_imported_idx
-  ON photos(status, imported_at DESC);
+CREATE INDEX IF NOT EXISTS photos_status_taken_idx
+  ON photos(status, taken_at, imported_at, id);

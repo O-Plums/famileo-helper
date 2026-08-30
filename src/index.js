@@ -10,7 +10,7 @@ import {
 import { publishToFamileo, fetchGazetteStatus, createGazetteStatusProvider } from "./famileo.js";
 import { createPublisher } from "./publisher.js";
 import { PhotoStore } from "./store.js";
-import { warmThumbs } from "./images.js";
+import { backfillMissingCaptureDates, warmThumbs } from "./images.js";
 import { createWebApp } from "./web.js";
 
 function stamp() {
@@ -81,25 +81,36 @@ async function main() {
     }
   });
 
+  let drivePoll = null;
   async function pollDrive(reason = "interval") {
-    const started = stamp();
-    console.info(`[${started}] [drive] Poll start (${reason})`);
-    try {
-      const result = await importNewDrivePhotos({
-        drive,
-        folderId: config.driveFolderId,
-        inboxDir: config.inboxDir,
-        store,
-      });
-      console.info(
-        `[${stamp()}] [drive] Poll done in ${result.durationMs}ms · scanned=${result.scanned} imported=${result.imported} converted_heic=${result.converted} already_known=${result.skipped} failed=${result.failed}`,
-      );
-    } catch (error) {
-      console.error(
-        `[${stamp()}] [drive] Poll FAILED:`,
-        error.message || error,
-      );
+    if (drivePoll) {
+      return drivePoll;
     }
+    drivePoll = (async () => {
+      const started = stamp();
+      console.info(`[${started}] [drive] Poll start (${reason})`);
+      try {
+        const result = await importNewDrivePhotos({
+          drive,
+          folderId: config.driveFolderId,
+          inboxDir: config.inboxDir,
+          store,
+        });
+        console.info(
+          `[${stamp()}] [drive] Poll done in ${result.durationMs}ms · scanned=${result.scanned} imported=${result.imported} converted_heic=${result.converted} already_known=${result.skipped} failed=${result.failed}`,
+        );
+        return result;
+      } catch (error) {
+        console.error(
+          `[${stamp()}] [drive] Poll FAILED:`,
+          error.message || error,
+        );
+        throw error;
+      } finally {
+        drivePoll = null;
+      }
+    })();
+    return drivePoll;
   }
 
   const liveReload = process.execArgv.some(
@@ -113,6 +124,7 @@ async function main() {
     famileoAuthStateFile: config.famileoAuthStateFile,
     defaultLang: config.uiLang,
     liveReload,
+    syncDrive: () => pollDrive("manual"),
   });
 
   const server = app.listen(config.port, config.host, () => {
@@ -121,6 +133,12 @@ async function main() {
     );
   });
 
+  await backfillMissingCaptureDates(
+    store.listPhotos(),
+    (id, meta) => store.fillCaptureMetadata(id, meta),
+    console,
+  );
+
   warmThumbs(store.listPhotos(), console).then((ready) => {
     const total = store.listPhotos().length;
     if (total) {
@@ -128,9 +146,9 @@ async function main() {
     }
   });
 
-  await pollDrive("startup");
+  await pollDrive("startup").catch(() => {});
   const pollTimer = setInterval(
-    () => pollDrive("interval"),
+    () => pollDrive("interval").catch(() => {}),
     config.pollIntervalMs,
   );
   pollTimer.unref?.();

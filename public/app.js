@@ -1,3 +1,13 @@
+function bindBusySubmit(root = document) {
+  for (const form of root.querySelectorAll("[data-busy-submit]")) {
+    form.addEventListener("submit", () => {
+      for (const button of form.querySelectorAll("button[type='submit']")) {
+        button.disabled = true;
+      }
+    });
+  }
+}
+
 function bindCaptionCounters(root = document) {
   for (const form of root.querySelectorAll("[data-caption-form]")) {
     const input = form.querySelector("[data-caption-input]");
@@ -228,8 +238,36 @@ function bindMontageForms(root = document) {
   }
 }
 
+function bindDatePickers(root = document) {
+  for (const input of root.querySelectorAll("[data-photo-date]")) {
+    input.addEventListener("change", async () => {
+      const url = input.getAttribute("data-date-url");
+      if (!url || !input.value) {
+        return;
+      }
+      input.classList.remove("photo-date--ok", "photo-date--err");
+      try {
+        const response = await fetch(url, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/x-www-form-urlencoded",
+            Accept: "application/json",
+          },
+          credentials: "same-origin",
+          body: new URLSearchParams({ taken_at: input.value }),
+        });
+        input.classList.add(response.ok ? "photo-date--ok" : "photo-date--err");
+      } catch {
+        input.classList.add("photo-date--err");
+      }
+    });
+  }
+}
+
 document.addEventListener("DOMContentLoaded", () => {
   bindCaptionCounters();
+  bindBusySubmit();
+  bindDatePickers();
   bindSessionUpload();
   bindMontageForms();
 });

@@ -45,12 +45,49 @@ export class PhotoStore {
       .run().changes;
   }
 
-  hasDriveFile(driveFileId) {
-    return Boolean(
-      this.db
-        .prepare("SELECT 1 FROM photos WHERE drive_file_id = ?")
-        .get(driveFileId),
-    );
+  getPhotoByDriveFileId(driveFileId) {
+    return this.db
+      .prepare("SELECT * FROM photos WHERE drive_file_id = ?")
+      .get(driveFileId);
+  }
+
+  findPhotosByDriveName(driveName) {
+    return this.db
+      .prepare(
+        `SELECT * FROM photos
+         WHERE drive_name = ? AND status IN ('pending', 'failed')
+         ORDER BY id ASC`,
+      )
+      .all(driveName);
+  }
+
+  replacePhotoFile(
+    id,
+    {
+      driveFileId,
+      mimeType,
+      localPath,
+      takenAt = null,
+      locationLabel = null,
+    },
+  ) {
+    return this.db
+      .prepare(
+        `UPDATE photos
+         SET drive_file_id = ?,
+             mime_type = ?,
+             local_path = ?,
+             taken_at = COALESCE(?, taken_at),
+             location_label = COALESCE(?, location_label),
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = ? AND status IN ('pending', 'failed')`,
+      )
+      .run(driveFileId, mimeType, localPath, takenAt, locationLabel, id)
+      .changes;
+  }
+
+  removePhoto(id) {
+    return this.db.prepare("DELETE FROM photos WHERE id = ?").run(id).changes;
   }
 
   addPhoto({
@@ -78,12 +115,6 @@ export class PhotoStore {
     return result.changes === 1;
   }
 
-  removePhotoByDriveId(driveFileId) {
-    return this.db
-      .prepare("DELETE FROM photos WHERE drive_file_id = ?")
-      .run(driveFileId).changes;
-  }
-
   listPhotos(status = null) {
     if (status && !STATUSES.has(status)) {
       throw new Error(`Unknown status: ${status}`);
@@ -91,13 +122,41 @@ export class PhotoStore {
     if (status) {
       return this.db
         .prepare(
-          "SELECT * FROM photos WHERE status = ? ORDER BY imported_at DESC, id DESC",
+          `SELECT * FROM photos WHERE status = ?
+           ORDER BY COALESCE(taken_at, imported_at) ASC, id ASC`,
         )
         .all(status);
     }
     return this.db
-      .prepare("SELECT * FROM photos ORDER BY imported_at DESC, id DESC")
+      .prepare(
+        "SELECT * FROM photos ORDER BY COALESCE(taken_at, imported_at) ASC, id ASC",
+      )
       .all();
+  }
+
+  setTakenAt(id, takenAt) {
+    if (!takenAt) {
+      return 0;
+    }
+    return this.db
+      .prepare(
+        `UPDATE photos
+         SET taken_at = ?, updated_at = CURRENT_TIMESTAMP
+         WHERE id = ? AND status IN ('pending', 'failed')`,
+      )
+      .run(takenAt, id).changes;
+  }
+
+  fillCaptureMetadata(id, { takenAt = null, locationLabel = null } = {}) {
+    return this.db
+      .prepare(
+        `UPDATE photos
+         SET taken_at = COALESCE(taken_at, ?),
+             location_label = COALESCE(location_label, ?),
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = ?`,
+      )
+      .run(takenAt, locationLabel, id).changes;
   }
 
   getPhoto(id) {

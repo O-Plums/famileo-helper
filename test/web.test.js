@@ -22,6 +22,7 @@ async function withServer(t, publishPhoto, getGazetteStatus, options = {}) {
     store,
     publishPhoto,
     famileoAuthStateFile: options.famileoAuthStateFile ?? authFile,
+    syncDrive: options.syncDrive,
     getGazetteStatus:
       getGazetteStatus ||
       (async () => ({
@@ -34,7 +35,8 @@ async function withServer(t, publishPhoto, getGazetteStatus, options = {}) {
         publishableCount: 3,
         fullCount: 0,
         waitingPosts: 10,
-        nextGazetteAt: "2026-08-10T00:00:00+02:00",
+        lastGazetteAt: "2026-08-10T08:00:00.000Z",
+        nextGazetteAt: "2026-09-07T06:00:00.000Z",
         gazettes: [
           {
             padName: "Mimose Obach",
@@ -97,6 +99,11 @@ test("renders the review dashboard with gazette status without login", async (t)
   assert.match(html, /Marie-emmanuelle Miraglio/);
   assert.match(html, /&lt;family&gt;\.jpg/);
   assert.doesNotMatch(html, /<family>/);
+  assert.match(html, /Actualiser/);
+  assert.match(html, /type="datetime-local"/);
+  assert.match(html, /min="/);
+  assert.match(html, /max="/);
+  assert.match(html, /action="\/drive\/refresh"/);
   assert.match(html, /\/photos\/1\/thumb/);
   assert.match(html, /id="montage-photos"/);
   assert.doesNotMatch(html, /class="montage-pick"/);
@@ -348,4 +355,57 @@ test("accepts a Famileo session upload from the dashboard", async (t) => {
   assert.equal(forced, true);
   assert.equal(fs.existsSync(authFile), true);
   assert.match(fs.readFileSync(authFile, "utf8"), /XSRF-TOKEN/);
+});
+
+test("saves a photo date from the dashboard picker", async (t) => {
+  const { store, baseUrl } = await withServer(t, async () => {});
+  const response = await fetch(`${baseUrl}/photos/1/date`, {
+    method: "POST",
+    headers: headers({
+      "content-type": "application/x-www-form-urlencoded",
+      accept: "application/json",
+      origin: baseUrl,
+    }),
+    body: new URLSearchParams({ taken_at: "2026-08-15T10:00" }),
+  });
+  const payload = await response.json();
+  assert.equal(response.status, 200);
+  assert.equal(payload.ok, true);
+  assert.match(store.getPhoto(1).taken_at, /^2026-08-15T/);
+
+  const rejected = await fetch(`${baseUrl}/photos/1/date`, {
+    method: "POST",
+    headers: headers({
+      "content-type": "application/x-www-form-urlencoded",
+      accept: "application/json",
+      origin: baseUrl,
+    }),
+    body: new URLSearchParams({ taken_at: "2023-07-14T18:31" }),
+  });
+  assert.equal(rejected.status, 400);
+});
+
+test("forces a Drive refresh from the dashboard and reports imports", async (t) => {
+  let calls = 0;
+  const { baseUrl } = await withServer(t, async () => {}, null, {
+    syncDrive: async () => {
+      calls += 1;
+      return { imported: 2, failed: 1, scanned: 10, skipped: 7, converted: 0 };
+    },
+  });
+
+  const response = await fetch(`${baseUrl}/drive/refresh`, {
+    method: "POST",
+    redirect: "manual",
+    headers: headers({
+      "content-type": "application/x-www-form-urlencoded",
+      origin: baseUrl,
+    }),
+    body: new URLSearchParams({ status: "pending", lang: "fr" }),
+  });
+  assert.equal(response.status, 302);
+  assert.equal(calls, 1);
+  const location = response.headers.get("location") || "";
+  assert.match(location, /2%20nouvelles%20photos/);
+  assert.match(location, /1%20%C3%A9chec/);
 });
